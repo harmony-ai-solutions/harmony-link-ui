@@ -66,6 +66,9 @@ export const EDITOR_TAB_SECTIONS = Object.freeze({
     behavior: Object.freeze(['aiPrompt', 'voiceBehavior', 'aiLifecycle']),
     advanced: Object.freeze(['rawCardData']),
     images: Object.freeze([]),
+    // Avatars (4-2) is a CRUD tab with no profile columns, so it declares no
+    // sections and is never dropped by the persona guard.
+    avatar: Object.freeze([]),
 });
 
 /**

@@ -9,11 +9,12 @@ yarn-error.log*
 dist/
 build/
 
-# …except the vendored avatar-stage package: its BUILT dist IS the artifact we
-# ship (the package is unpublished, so `frontend/vendor/` holds the built copy).
-# Keep this negation AFTER `dist/` or it is overridden. See
-# docs/avatar-stage-vendoring.md.
+# …except the vendored avatar packages: their BUILT dist IS the artifact we
+# ship (the packages are unpublished, so `frontend/vendor/` holds the built
+# copies). Keep these negations AFTER `dist/` or they are overridden. See
+# docs/avatar-stage-vendoring.md and docs/avatar-profile-client-vendoring.md.
 !vendor/@soulbitsai/avatar-stage/dist/
+!vendor/@soulbitsai/avatar-profile-client/dist/
 
 # Environment files
 .env

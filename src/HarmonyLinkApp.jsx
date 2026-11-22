@@ -7,6 +7,7 @@ import DevelopmentView from "./components/DevelopmentView.jsx";
 import IntegrationsView from "./components/IntegrationsView.jsx";
 import SimulatorView from "./components/SimulatorView.jsx";
 import CharacterProfilesView from "./components/characters/CharacterProfilesView.jsx";
+import AvatarLibraryView from "./components/avatar/library/AvatarLibraryView.jsx";
 import PersonasView from "./components/personas/PersonasView.jsx";
 import ModuleConfigurationsView from "./components/ModuleConfigurationsView.jsx";
 import DynamicBackground from "./components/DynamicBackground.jsx";
@@ -17,7 +18,7 @@ import SyncStatusView from "./components/sync/SyncStatusView.jsx";
 import useOutreachNotifications from "./hooks/useOutreachNotifications.js";
 import { HealthIndicator, HealthBanner, useEngineHealth } from "./components/ui/EngineHealth.jsx";
 import { deviceApprovalWatcher } from "./services/sync/deviceApprovalWatcher.js";
-import { SettingsTabMain, SettingsTabChat, SettingsTabGeneral, SettingsTabEntities, SettingsTabPersonas, SettingsTabCharacters, SettingsTabModules, SettingsTabDevelopment, SettingsTabIntegrations, SettingsTabSimulator, SettingsTabSync, SettingsTabArchived, SettingsTabDisabledAIs } from './constants.jsx'
+import { SettingsTabMain, SettingsTabChat, SettingsTabGeneral, SettingsTabEntities, SettingsTabPersonas, SettingsTabCharacters, SettingsTabAvatars, SettingsTabModules, SettingsTabDevelopment, SettingsTabIntegrations, SettingsTabSimulator, SettingsTabSync, SettingsTabArchived, SettingsTabDisabledAIs } from './constants.jsx'
 import { LogDebug, LogError, LogPrint } from "./utils/logger.js";
 import useDynamicBackgroundStore from "./store/dynamicBackgroundStore.js";
 import useUIModeStore, { isModeAllowed } from "./store/uiModeStore.js";
@@ -367,6 +368,7 @@ function HarmonyLinkAppInner() {
             tabs: [
                 { id: SettingsTabCharacters, label: t('nav.tabs.characters'), icon: RobotIcon, minMode: 'simple' },
                 { id: SettingsTabPersonas, label: t('nav.tabs.personas'), icon: SmileIcon, minMode: 'simple' },
+                { id: SettingsTabAvatars, label: t('nav.tabs.avatars'), icon: RobotIcon, minMode: 'simple' },
                 { id: SettingsTabEntities, label: t('nav.tabs.entities'), icon: UsersIcon, minMode: 'pro' },
             ],
         },
@@ -562,6 +564,9 @@ function HarmonyLinkAppInner() {
                         }
                         {isModeAllowed(uiMode, 'simple') && settingsTab === SettingsTabPersonas &&
                             <PersonasView></PersonasView>
+                        }
+                        {isModeAllowed(uiMode, 'simple') && settingsTab === SettingsTabAvatars &&
+                            <AvatarLibraryView />
                         }
                         {isModeAllowed(uiMode, 'pro') && settingsTab === SettingsTabModules &&
                             <ModuleConfigurationsView></ModuleConfigurationsView>

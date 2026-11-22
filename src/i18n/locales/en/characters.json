@@ -250,7 +250,8 @@
     "behavior": "AI Behaviour",
     "advanced": "Advanced",
     "lifecycle": "AI Lifecycle",
-    "images": "Images"
+    "images": "Images",
+    "avatar": "Avatars"
   },
   "tabInfo": {
     "basic": {

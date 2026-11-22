@@ -5,6 +5,9 @@ export const SettingsTabGeneral = "general";
 export const SettingsTabEntities = "entities";
 export const SettingsTabPersonas = "personas";
 export const SettingsTabCharacters = "characters";
+// Avatar Library (avatar feature 4-2): the GLOBAL avatar management surface.
+// Simple-mode — importing an avatar is not a power feature.
+export const SettingsTabAvatars = "avatars";
 export const SettingsTabModules = "modules";
 export const SettingsTabDevelopment = "development";
 export const SettingsTabIntegrations = "integrations";

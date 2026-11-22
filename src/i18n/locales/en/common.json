@@ -14,7 +14,8 @@
       "dev": "Dev",
       "sync": "Sync",
       "archived": "Archived",
-      "disabledAIs": "Disabled AIs"
+      "disabledAIs": "Disabled AIs",
+      "avatars": "Avatars"
     },
     "groups": {
       "characters": "AI Characters",

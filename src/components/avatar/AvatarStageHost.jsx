@@ -14,6 +14,7 @@ import {
 } from '../../services/management/avatarService.js';
 import { LogDebug, LogError, LogWarning } from '../../utils/logger.js';
 import { mountAvatarStage, teardownAvatarStage } from './avatarStageController.js';
+import { registerLipSyncStage } from '../../services/avatar/lipSync.js';
 
 /**
  * The desktop stage host (avatar feature phase 3-2).
@@ -34,6 +35,16 @@ import { mountAvatarStage, teardownAvatarStage } from './avatarStageController.j
  *
  * The live handle is registered in `avatarStageStore` so Phase 4-1's
  * `dispatchStageEvent` seam can feed it without prop-drilling.
+ *
+ * Phase 4-3 adds the lip-sync consumer registration: once the handle is live
+ * (not while hydrating — viseme frames must not crowd the bounded pending-event
+ * queue) the entity is registered with `services/avatar/lipSync.js`, which then
+ * dispatches `host/viseme` transitions and the `host/playback` lifecycle into
+ * that stage and writes the per-frame amplitude envelope to the store's
+ * `speakingByEntity` feed. Teardown unregisters, so a closed stage receives
+ * nothing. The sheet adapter has no mouth channel, so the visemes are a
+ * documented no-op there; `avatar-stage-host--talking` is the (optional) subtle
+ * poster-side hook for it.
  *
  * @param {Object} props
  * @param {string} props.entityId
@@ -68,6 +79,15 @@ const AvatarStageHost = ({
     const unregisterStageHandle = useAvatarStageStore((s) => s.unregisterStageHandle);
     const setStageStatus = useAvatarStageStore((s) => s.setStageStatus);
     const setEntityAvatarState = useAvatarStageStore((s) => s.setEntityAvatarState);
+    /**
+     * Phase 4-3: is the entity's mouth actually moving? The selector returns a
+     * boolean, so the per-frame store writes do not re-render this host — only
+     * a real `sil ↔ vowel` flip does.
+     */
+    const talking = useAvatarStageStore((s) => {
+        const speaking = s.speakingByEntity[entityId];
+        return speaking?.active === true && speaking?.viseme !== null && speaking?.viseme !== 'sil';
+    });
 
     const allowed = !!entityId && shouldMountStage({
         mode,
@@ -92,6 +112,8 @@ const AvatarStageHost = ({
 
         let cancelled = false;
         let stage = null;
+        /** @type {(() => void)|null} */
+        let unbindLipSync = null;
 
         setStatus(STAGE_STATUS.HYDRATING);
         setManifestPoster(null);
@@ -126,6 +148,9 @@ const AvatarStageHost = ({
                 }
                 stage = result.stage;
                 registerStageHandle(entityId, stage);
+                // Only now: the handle is live, so viseme frames reach the
+                // reducer instead of filling the bounded hydration queue.
+                unbindLipSync = registerLipSyncStage(entityId);
                 setEntityAvatarState(entityId, result.snapshot);
                 setManifestPoster(posterUrlFromManifest(result.resolved));
                 onHandle?.(stage);
@@ -141,6 +166,7 @@ const AvatarStageHost = ({
 
         return () => {
             cancelled = true;
+            if (unbindLipSync) unbindLipSync();
             if (stage) {
                 unregisterStageHandle(entityId, stage);
                 teardownAvatarStage(stage);
@@ -182,7 +208,7 @@ const AvatarStageHost = ({
     const placeholder = posterUrl || manifestPoster;
 
     return (
-        <div className={`avatar-stage-host ${className}`.trim()}>
+        <div className={`avatar-stage-host ${talking ? 'avatar-stage-host--talking' : ''} ${className}`.trim()}>
             <div
                 ref={containerRef}
                 className="avatar-stage-host-canvas"

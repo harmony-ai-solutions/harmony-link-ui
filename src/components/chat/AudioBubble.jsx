@@ -22,6 +22,11 @@ import { fetchMessageAudioObjectUrl } from '../../services/management/chatReadSe
  * All playback routes through the single shared player (audioPlayer.js) so only
  * one voice note plays at a time.
  *
+ * `drivesAvatar` (phase 4-3) marks an inbound note as the entity's TTS audio, so
+ * the host lip-sync analyzer may drive the avatar's mouth from it. A note the
+ * user recorded themselves is rendered with `drivesAvatar={false}` and never
+ * animates the avatar.
+ *
  * ── TASK 04-4 ──────────────────────────────────────────────────────────────
  *
  * **Seek (step 1).** The track is a real `<input type="range">`. A div with a
@@ -55,7 +60,7 @@ import { fetchMessageAudioObjectUrl } from '../../services/management/chatReadSe
  * opposite case — there the component IS the holder — and that is where the
  * per-mount cleanup lives.
  */
-const AudioBubble = ({ message }) => {
+const AudioBubble = ({ message, drivesAvatar = false }) => {
     const { t } = useTranslation();
     const [playing, setPlaying] = useState(false);
     const [duration, setDuration] = useState(message.audio_duration || 0);
@@ -102,8 +107,10 @@ const AudioBubble = ({ message }) => {
     const progress = playbackProgress(shownTime, effectiveDuration);
 
     const handleToggle = useCallback(() => {
-        togglePlayback(message.id, () => fetchMessageAudioObjectUrl(message.id));
-    }, [message.id]);
+        togglePlayback(message.id, () => fetchMessageAudioObjectUrl(message.id), {
+            drivesAvatar: drivesAvatar === true,
+        });
+    }, [message.id, drivesAvatar]);
 
     const handleSeekCommit = useCallback((time) => {
         seek(message.id, time);

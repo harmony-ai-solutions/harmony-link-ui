@@ -45,11 +45,18 @@ import {
     seekTarget,
     clampSeekTime,
 } from './playbackUtils.js';
+import { attachSharedAudioPlayer } from '../avatar/lipSync.js';
 
 /** The one shared element. Never construct a second one. */
 let element = null;
 /** The message whose audio is currently loaded, or null. */
 let currentMessageId = null;
+/**
+ * Whether the loaded note is the entity's TTS audio, i.e. the only audio that
+ * may drive the avatar's mouth (phase 4-3). The user's own recordings load into
+ * the same element, so the role has to travel with the source.
+ */
+let currentDrivesAvatar = false;
 /** The playback rate the player should be using. */
 let playbackRate = DEFAULT_PLAYBACK_RATE;
 /** Listeners subscribing to playback state. */
@@ -75,6 +82,12 @@ function getElement() {
         notify();
     });
     element.playbackRate = playbackRate;
+    // Avatar lip sync (phase 4-3) taps this exact element and subscribes to the
+    // player's own playback state, so the analyzer can never hook a second
+    // element and `speaking.active` follows the real transport events
+    // (play / pause / ended / error / aborted load). Best-effort by contract:
+    // a failure there must never affect playback.
+    attachSharedAudioPlayer({ element, subscribe });
     return element;
 }
 
@@ -84,6 +97,7 @@ function handleEnded() {
     // memory for a message the user has finished with.
     const finished = currentMessageId;
     currentMessageId = null;
+    currentDrivesAvatar = false;
     notify();
     if (finished) releaseObjectUrl('audio', finished);
 }
@@ -111,6 +125,7 @@ function unloadCurrent() {
     const el = getElement();
     const previous = currentMessageId;
     currentMessageId = null;
+    currentDrivesAvatar = false;
     if (el) {
         try {
             el.pause();
@@ -139,6 +154,9 @@ export function getState() {
         currentTime: el && Number.isFinite(el.currentTime) ? el.currentTime : 0,
         duration: el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0,
         rate: playbackRate,
+        // Phase 4-3: true only while the loaded note is the entity's TTS audio
+        // (never the user's own recording). Lip sync keys on this.
+        drivesAvatar: el ? currentDrivesAvatar : false,
     };
 }
 
@@ -220,12 +238,15 @@ export function seekBy(messageId, delta) {
  *
  * @param {string} messageId
  * @param {() => Promise<string|null>} loadUrl - lazily resolves the audio URL
- * @param {{ autoplay?: boolean }} [options] - `autoplay: false` loads the note
- *   and stops at 0:00 so the bubble can show a Play affordance (step 4's
- *   "otherwise show a Play affordance" path); the default plays.
+ * @param {{ autoplay?: boolean, drivesAvatar?: boolean }} [options]
+ *   - `autoplay: false` loads the note and stops at 0:00 so the bubble can show
+ *     a Play affordance (step 4's "otherwise show a Play affordance" path); the
+ *     default plays. `drivesAvatar: true` marks the note as the entity's TTS,
+ *     which is the only audio allowed to drive the avatar's mouth (phase 4-3);
+ *     the default is `false` so a user's own recording never animates it.
  * @returns {Promise<void>}
  */
-export async function toggle(messageId, loadUrl, { autoplay = true } = {}) {
+export async function toggle(messageId, loadUrl, { autoplay = true, drivesAvatar = false } = {}) {
     const el = getElement();
     if (!el || !messageId) return;
 
@@ -242,6 +263,7 @@ export async function toggle(messageId, loadUrl, { autoplay = true } = {}) {
     // Different message → unload the old one (which releases its URL) first.
     unloadCurrent();
     currentMessageId = messageId;
+    currentDrivesAvatar = drivesAvatar === true;
 const url = await acquireObjectUrl('audio', messageId, loadUrl);
 if (currentMessageId !== messageId) {
     // Another note started while this one was fetching: give the hold back
@@ -251,6 +273,7 @@ if (currentMessageId !== messageId) {
 }
 if (!url) {
     currentMessageId = null;
+    currentDrivesAvatar = false;
     notify();
     return;
 }

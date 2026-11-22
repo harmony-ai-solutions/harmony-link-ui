@@ -765,7 +765,11 @@ const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEnti
         autoplayConsideredRef.current.add(newestAudioId);
         if (!allowed) return;
 
-        togglePlayback(newestAudioId, () => fetchMessageAudioObjectUrl(newestAudioId));
+        togglePlayback(newestAudioId, () => fetchMessageAudioObjectUrl(newestAudioId), {
+            // Phase 4-3: an inbound voice reply is the entity's TTS, the only
+            // audio that may drive the avatar's mouth.
+            drivesAvatar: true,
+        });
     }, [newestAudioId, newestAudio, ownEntityId]);
 
     /**

@@ -11,6 +11,11 @@
  *     dock/panel/affordance can react without re-fetching;
  *   - the live expression feed (last `AI_EXPRESSION_UPDATE` per entity) that the
  *     read-only chip surfaces read;
+ *   - the host lip-sync feed (phase 4-3): `{active, viseme, amplitude, t}` per
+ *     entity, written every analyzed audio frame. The stage keeps its own
+ *     reducer copy; this feed exists so adapters that scale a mouth by amplitude
+ *     (Rive 6-1, VRM 7-1) and the sheet's subtle `talking` hook can read the
+ *     stream without reaching into a live handle;
  *   - the live `StageHandle` registry and the dispatch-queue seam chatStore
  *     feeds on every avatar event (phase 4-1).
  *
@@ -82,6 +87,15 @@ const useAvatarStageStore = create((set, get) => ({
     stageStatus: STAGE_STATUS.IDLE,
     /** @type {string|null} */
     stageError: null,
+    /**
+     * Host lip-sync mirror per entity (phase 4-3): the amplitude envelope and
+     * the confirmed viseme of the shared TTS audio, as written by
+     * `services/avatar/lipSync.js`. Runtime only — never persisted, never sent
+     * to the engine.
+     *
+     * @type {Record<string, {active: boolean, viseme: string|null, amplitude: number, t: number}>}
+     */
+    speakingByEntity: {},
 
     // ── preferences ──────────────────────────────────────────────────────
     /**
@@ -297,6 +311,59 @@ const useAvatarStageStore = create((set, get) => ({
      * @returns {import('@soulbitsai/avatar-stage').CharacterExpressionPayload|null}
      */
     currentExpressionFor: (entityId) => get().currentExpressionByEntity[entityId] ?? null,
+
+    // ── host lip-sync feed (phase 4-3) ───────────────────────────────────
+    /**
+     * Record one analyzed audio frame for an entity. Called ~30–60×/s by the
+     * lip-sync runtime while a TTS note plays, and once on the closing frame.
+     * Deliberately tolerant: a malformed frame must never break playback.
+     *
+     * @param {string} entityId
+     * @param {{active?: boolean, viseme?: string|null, amplitude?: number, t?: number}} speaking
+     */
+    setEntitySpeaking: (entityId, speaking) => {
+        if (typeof entityId !== 'string' || entityId === '') return;
+        const amplitude = typeof speaking?.amplitude === 'number' && Number.isFinite(speaking.amplitude)
+            ? Math.min(1, Math.max(0, speaking.amplitude))
+            : 0;
+        const viseme = typeof speaking?.viseme === 'string' && speaking.viseme !== ''
+            ? speaking.viseme
+            : null;
+        set({
+            speakingByEntity: {
+                ...get().speakingByEntity,
+                [entityId]: {
+                    active: speaking?.active === true,
+                    viseme,
+                    amplitude,
+                    t: typeof speaking?.t === 'number' && Number.isFinite(speaking.t)
+                        ? speaking.t
+                        : Date.now(),
+                },
+            },
+        });
+    },
+
+    /**
+     * Drop an entity's lip-sync mirror (stage teardown).
+     *
+     * @param {string} entityId
+     */
+    clearEntitySpeaking: (entityId) => {
+        if (typeof entityId !== 'string' || entityId === '') return;
+        const next = { ...get().speakingByEntity };
+        if (!(entityId in next)) return;
+        delete next[entityId];
+        set({ speakingByEntity: next });
+    },
+
+    /**
+     * The last lip-sync frame for an entity, or `null`.
+     *
+     * @param {string} entityId
+     * @returns {{active: boolean, viseme: string|null, amplitude: number, t: number}|null}
+     */
+    currentSpeakingFor: (entityId) => get().speakingByEntity[entityId] ?? null,
 
     // ── stage status ─────────────────────────────────────────────────────
     /**

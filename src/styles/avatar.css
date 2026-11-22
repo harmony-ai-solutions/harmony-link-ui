@@ -23,6 +23,18 @@
     overflow: hidden;
 }
 
+/* Phase 4-3 — the only mouth-visual cue the sheet adapter can give.
+ *
+ * The sheet manifest has no mouth morphs (`setSpeaking()` is a documented
+ * no-op: clips carry their own baked animation), so visemes change nothing on
+ * it. This hook is the optional poster-side cue: a faint bottom-edge glow while
+ * a viseme other than `sil` is confirmed. Deliberately motion-free (no
+ * animation), so `prefers-reduced-motion` needs no separate branch. Rive (6-1)
+ * and VRM (7-1) consume the same stream through their real mouth channels. */
+.avatar-stage-host--talking {
+    box-shadow: inset 0 -20px 26px -22px color-mix(in srgb, var(--color-accent-primary) 55%, transparent);
+}
+
 /* The sheet adapter mounts its own container/layers; make them fill the host
    without interpreting their internals. */
 .avatar-stage-host-canvas > div,

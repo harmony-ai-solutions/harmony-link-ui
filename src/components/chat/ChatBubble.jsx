@@ -154,7 +154,7 @@ const ChatBubble = ({
                 {message.has_image && (
                     <ChatImageThumb message={message} onOpen={onOpenImage} />
                 )}
-                {message.has_audio && <AudioBubble message={message} />}
+                {message.has_audio && <AudioBubble message={message} drivesAvatar={!isOut} />}
 
                 {/* Transcription surface (Task 04-3). Three states, and each gets
                     exactly one affordance so the bubble is never a dead end:

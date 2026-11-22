@@ -45,6 +45,7 @@ function resetStore(patch = {}) {
         previousModeByEntity: {},
         activeAppearanceByEntity: {},
         currentExpressionByEntity: {},
+        speakingByEntity: {},
         stageStatus: 'idle',
         stageError: null,
         ...patch,
@@ -443,6 +444,48 @@ test('unregisterStageHandle only removes the handle it owns', () => {
 
     useAvatarStageStore.getState().unregisterStageHandle('e1', second);
     assert.equal(useAvatarStageStore.getState().getStageHandle('e1'), null);
+});
+
+// ── 5b. host lip-sync feed (Phase 4-3) ────────────────────────────────────
+
+test('setEntitySpeaking clamps the amplitude and normalises the viseme', () => {
+    resetStore();
+
+    useAvatarStageStore.getState().setEntitySpeaking('e1', {
+        active: true,
+        viseme: 'aa',
+        amplitude: 1.7,
+        t: 1234,
+    });
+    assert.deepEqual(useAvatarStageStore.getState().currentSpeakingFor('e1'), {
+        active: true,
+        viseme: 'aa',
+        amplitude: 1,
+        t: 1234,
+    });
+
+    // Junk degrades to a closed, silent frame instead of throwing.
+    useAvatarStageStore.getState().setEntitySpeaking('e1', {
+        active: 'yes',
+        viseme: '',
+        amplitude: Number.NaN,
+        t: 'later',
+    });
+    const closed = useAvatarStageStore.getState().currentSpeakingFor('e1');
+    assert.equal(closed.active, false);
+    assert.equal(closed.viseme, null);
+    assert.equal(closed.amplitude, 0);
+    assert.equal(typeof closed.t, 'number');
+
+    // An empty id is ignored, not stored under ''.
+    useAvatarStageStore.getState().setEntitySpeaking('', { active: true, viseme: 'aa', amplitude: 0.5 });
+    assert.equal(useAvatarStageStore.getState().speakingByEntity[''], undefined);
+
+    useAvatarStageStore.getState().clearEntitySpeaking('e1');
+    assert.equal(useAvatarStageStore.getState().currentSpeakingFor('e1'), null);
+    // Clearing twice is a no-op (no state churn).
+    useAvatarStageStore.getState().clearEntitySpeaking('e1');
+    resetStore();
 });
 
 // ── 6. engine-state normalisation + manifest assembly ─────────────────────

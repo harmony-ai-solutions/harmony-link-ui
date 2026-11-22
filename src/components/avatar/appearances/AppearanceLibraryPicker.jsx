@@ -7,6 +7,7 @@ import {
     libraryItemPreviewAssetId,
     provenanceSourceOf,
 } from '../../../utils/avatarLibraryUtils.js';
+import { isWatermarkedItem } from '../../../utils/avatarRiveWatermark.js';
 import { RobotIcon } from '../../../constants/icons.jsx';
 
 /**
@@ -92,6 +93,7 @@ function PickerTile({ item, disabled, onSelect }) {
     const { t } = useTranslation('avatar');
     const src = useAvatarAssetImage(avatarThumbPath(libraryItemPreviewAssetId(item)));
     const source = provenanceSourceOf(item);
+    const watermarked = isWatermarkedItem(item);
 
     return (
         <button
@@ -102,6 +104,14 @@ function PickerTile({ item, disabled, onSelect }) {
         >
             <span className="avatar-picker-art">
                 {src ? <img src={src} alt="" loading="lazy" /> : <RobotIcon className="w-6 h-6" />}
+                {watermarked && (
+                    <span
+                        className="avatar-picker-watermark"
+                        title={t('watermark.badgeTooltip')}
+                    >
+                        {t('watermark.badge')}
+                    </span>
+                )}
             </span>
             <span className="avatar-picker-name" title={item.name}>{item.name}</span>
             <span className="avatar-picker-meta">

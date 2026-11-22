@@ -22,6 +22,7 @@ import {
 import {
     libraryItemPreviewAssetId,
 } from '../../../utils/avatarLibraryUtils.js';
+import { isWatermarkedItem } from '../../../utils/avatarRiveWatermark.js';
 
 /**
  * Per-character appearance panel (avatar feature phase 4-2).
@@ -400,6 +401,15 @@ export default function CharacterAppearancesPanel({ profileId, expressionDoc = n
                                             {item
                                                 ? t('bindings.boundTo', { name: item.name })
                                                 : t('bindings.missingItem')}
+                                            {item && isWatermarkedItem(item) && (
+                                                <span
+                                                    className="avatar-lib-badge avatar-lib-badge-watermark"
+                                                    style={{ marginLeft: '0.4rem' }}
+                                                    title={t('watermark.badgeTooltip')}
+                                                >
+                                                    {t('watermark.badge')}
+                                                </span>
+                                            )}
                                         </span>
                                         <span className="avatar-binding-meta">
                                             {keySubsetLabel(appearance.expressionKeys, t)}

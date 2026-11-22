@@ -23,6 +23,26 @@
     overflow: hidden;
 }
 
+/* Phase 6-2 — the persistent watermark badge on the live stage. A watermarked
+   rig only ever reaches the stage through the import dialog's explicit
+   override; the badge stays visible for as long as that appearance renders. */
+.avatar-stage-host-badge {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    z-index: 2;
+    padding: 0.18rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #fff;
+    background: color-mix(in srgb, #b45309 82%, #000 18%);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    pointer-events: none;
+}
+
 /* Phase 4-3 — the only mouth-visual cue the sheet adapter can give.
  *
  * The sheet manifest has no mouth morphs (`setSpeaking()` is a documented

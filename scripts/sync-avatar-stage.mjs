@@ -56,6 +56,10 @@ const REQUIRED_DIST_FILES = [
     'testdata.js',
     'testdata.cjs',
     path.join('adapters', 'sheet', 'index.js'),
+    // Phase 6-2: the desktop host registers the rive adapter by importing this
+    // entry point; a missing build must fail the sync instead of shipping a
+    // vendor tree the host cannot resolve.
+    path.join('adapters', 'rive', 'index.js'),
 ];
 
 const args = new Set(process.argv.slice(2));

@@ -21,6 +21,7 @@ import {
     stageTransitionAction,
     STAGE_MODES,
 } from '@soulbitsai/avatar-stage';
+import { validateRiveManifest } from '@soulbitsai/avatar-stage/adapters/rive';
 
 /** localStorage key holding `{ modeByEntity, avatarsOff }`. */
 export const AVATAR_STAGE_STORAGE_KEY = 'hl.avatar.stagePrefs';
@@ -298,8 +299,8 @@ export function pickStageAppearance(snapshot) {
  * The engine answers `{library_item_id, name, variant, manifest, assets}`
  * (`management/routes_avatar.go`); the stage core requires `id` (the appearance
  * binding) and a `variant` that matches the registered adapter. The authored
- * `manifest` and the resolved `assets` ride along untouched — the sheet adapter
- * reads both (and substitutes asset ids with their id-addressed URLs).
+ * `manifest` and the resolved `assets` ride along untouched — the sheet and rive
+ * adapters read both (and substitute asset ids with their id-addressed URLs).
  *
  * @param {Object} inputs
  * @param {Record<string, any>} inputs.resolved - `GET /api/avatar/library/:id/manifest` body.
@@ -325,11 +326,36 @@ export function buildStageManifest({ resolved, appearance }) {
         variant,
         library_item_id: libraryItemId,
         manifest: resolved.manifest ?? null,
-        assets: Array.isArray(resolved.assets) ? resolved.assets : [],
+        // `AppearanceManifest.assets` is a typed list package-side now (phase
+        // 6-2 sync), so the engine's array is handed through as-is.
+        assets: resolved.assets ?? [],
     };
     if (typeof resolved.name === 'string' && resolved.name !== '') manifest.label = resolved.name;
     if (typeof appearance?.label === 'string' && appearance.label !== '') manifest.label = appearance.label;
     return manifest;
+}
+
+/**
+ * Validate a library item's authored `manifest_json` with the shared rive
+ * validator (phase 6-2). The resolved manifest is passed whole so the validator
+ * can resolve the `.riv` source from `assets`; issues are structured and are
+ * surfaced as stage warnings / host console lines, never thrown.
+ *
+ * @param {Record<string, any>|null|undefined} resolved - resolved manifest body.
+ * @returns {import('@soulbitsai/avatar-stage/adapters/rive').RiveManifestValidation|null}
+ *   `null` when the document is not a rive manifest (or nothing was resolved).
+ */
+export function validateRiveStageManifest(resolved) {
+    if (!resolved || typeof resolved !== 'object') return null;
+    const variant = typeof resolved.variant === 'string' ? resolved.variant.trim() : '';
+    if (variant !== 'rive') return null;
+    try {
+        return validateRiveManifest(resolved);
+    } catch {
+        // The parser is documented as never throwing; a host-side surprise must
+        // still not break a mount.
+        return null;
+    }
 }
 
 /**

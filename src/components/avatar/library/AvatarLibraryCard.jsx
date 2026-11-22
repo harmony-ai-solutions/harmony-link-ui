@@ -7,6 +7,7 @@ import {
     provenanceRightsLine,
     provenanceSourceOf,
 } from '../../../utils/avatarLibraryUtils.js';
+import { isWatermarkedItem } from '../../../utils/avatarRiveWatermark.js';
 import { RobotIcon } from '../../../constants/icons.jsx';
 
 /**
@@ -26,6 +27,7 @@ export default function AvatarLibraryCard({ item, onOpen, onDelete }) {
     const src = useAvatarAssetImage(previewPath);
     const source = provenanceSourceOf(item);
     const rights = provenanceRightsLine(item);
+    const watermarked = isWatermarkedItem(item);
 
     return (
         <article className="avatar-lib-card">
@@ -47,6 +49,14 @@ export default function AvatarLibraryCard({ item, onOpen, onDelete }) {
                     <span className={`avatar-lib-badge${source === 'marketplace' ? ' avatar-lib-badge-marketplace' : ''}`}>
                         {t(`library.source.${source}`)}
                     </span>
+                    {watermarked && (
+                        <span
+                            className="avatar-lib-badge avatar-lib-badge-watermark"
+                            title={t('watermark.badgeTooltip')}
+                        >
+                            {t('watermark.badge')}
+                        </span>
+                    )}
                 </span>
             </button>
 

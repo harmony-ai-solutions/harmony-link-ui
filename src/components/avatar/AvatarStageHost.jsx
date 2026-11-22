@@ -10,9 +10,11 @@ import useAvatarStageStore from '../../store/avatarStageStore.js';
 import {
     getAvatarLibraryManifest,
     getEntityAvatarState,
+    stageFetchBytesWithAuth,
     stageFetchWithAuth,
 } from '../../services/management/avatarService.js';
 import { LogDebug, LogError, LogWarning } from '../../utils/logger.js';
+import { isWatermarkedManifest } from '../../utils/avatarRiveWatermark.js';
 import { mountAvatarStage, teardownAvatarStage } from './avatarStageController.js';
 import { registerLipSyncStage } from '../../services/avatar/lipSync.js';
 
@@ -69,6 +71,12 @@ const AvatarStageHost = ({
     const [generation, setGeneration] = useState(0);
     const [manifestPoster, setManifestPoster] = useState(null);
     const [status, setStatus] = useState(STAGE_STATUS.IDLE);
+    /**
+     * Phase 6-2: the active appearance's rig carries the engine's trial
+     * watermark flag. The badge is small and persistent — a watermarked rig
+     * never renders unmarked.
+     */
+    const [watermarked, setWatermarked] = useState(false);
 
     const avatarsOff = useAvatarStageStore((s) => s.avatarsOff);
     const cachedSnapshot = useAvatarStageStore(
@@ -117,6 +125,7 @@ const AvatarStageHost = ({
 
         setStatus(STAGE_STATUS.HYDRATING);
         setManifestPoster(null);
+        setWatermarked(false);
         setStageStatus(STAGE_STATUS.HYDRATING, null);
 
         mountAvatarStage({
@@ -125,6 +134,9 @@ const AvatarStageHost = ({
             fetchState: (id) => getEntityAvatarState(id),
             fetchManifest: (id) => getAvatarLibraryManifest(id),
             fetchImpl: stageFetchWithAuth,
+            // The rive adapter downloads the `.riv` bytes itself; the asset
+            // route needs the admin key, which only an injected fetch can send.
+            fetchBytes: stageFetchBytesWithAuth,
             reducedMotion: prefersReducedMotion(),
             transitionBudget: 'desktop',
             onStatus: (next, error) => {
@@ -136,7 +148,9 @@ const AvatarStageHost = ({
             onError: (error) => LogError('[avatar-stage] tick failed', error),
             onState: (state) => LogDebug('[avatar-stage] state', state?.expression?.key ?? null),
             onManifest: (resolved) => {
-                if (!cancelled) setManifestPoster(posterUrlFromManifest(resolved));
+                if (cancelled) return;
+                setManifestPoster(posterUrlFromManifest(resolved));
+                setWatermarked(isWatermarkedManifest(resolved));
             },
         })
             .then((result) => {
@@ -153,6 +167,7 @@ const AvatarStageHost = ({
                 unbindLipSync = registerLipSyncStage(entityId);
                 setEntityAvatarState(entityId, result.snapshot);
                 setManifestPoster(posterUrlFromManifest(result.resolved));
+                setWatermarked(isWatermarkedManifest(result.resolved));
                 onHandle?.(stage);
                 setStatus(STAGE_STATUS.READY);
                 setStageStatus(STAGE_STATUS.READY, null);
@@ -214,6 +229,14 @@ const AvatarStageHost = ({
                 className="avatar-stage-host-canvas"
                 data-avatar-stage-entity={entityId}
             />
+            {watermarked && (
+                <span
+                    className="avatar-stage-host-badge"
+                    title={t('avatar:watermark.badgeTooltip')}
+                >
+                    {t('avatar:watermark.badge')}
+                </span>
+            )}
             {status !== STAGE_STATUS.READY && (
                 <div className="avatar-stage-placeholder" aria-hidden={status === STAGE_STATUS.READY}>
                     {placeholder ? (

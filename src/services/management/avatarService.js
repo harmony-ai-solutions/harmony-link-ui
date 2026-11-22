@@ -78,3 +78,22 @@ export async function stageFetchWithAuth(url) {
         json: () => resp.json(),
     };
 }
+
+/**
+ * Byte-fetch twin of {@link stageFetchWithAuth} for adapters that read an asset
+ * file themselves (phase 6-2: the rive adapter downloads the `.riv` bytes from
+ * the id-addressed `/api/avatar/assets/:id` route, which is behind the same
+ * admin-key middleware). Media elements cannot send that header, an injected
+ * fetch can.
+ *
+ * @param {string} url
+ * @returns {Promise<{ok: boolean, status: number, arrayBuffer: () => Promise<ArrayBuffer>}>}
+ */
+export async function stageFetchBytesWithAuth(url) {
+    const resp = await fetch(url, { headers: getAuthHeaders() });
+    return {
+        ok: resp.ok,
+        status: resp.status,
+        arrayBuffer: () => resp.arrayBuffer(),
+    };
+}

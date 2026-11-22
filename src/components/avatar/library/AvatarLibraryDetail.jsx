@@ -10,6 +10,12 @@ import {
     provenanceSourceOf,
 } from '../../../utils/avatarLibraryUtils.js';
 import { rejectReasonKey } from '../../../utils/avatarRejectCodes.js';
+import {
+    assetIsWatermarked,
+    isWatermarkedItem,
+    watermarkMarkersOf,
+} from '../../../utils/avatarRiveWatermark.js';
+import RiveManifestEditor from './RiveManifestEditor.jsx';
 
 /**
  * Library item detail: the resolved variant manifest the stage will actually
@@ -44,6 +50,8 @@ export default function AvatarLibraryDetail({ item, onClose }) {
     const rights = provenanceRightsLine(item);
     const rightsUrl = provenanceRightsUrl(item);
     const source = provenanceSourceOf(item);
+    const watermarked = isWatermarkedItem(item) || isWatermarkedItem(manifest);
+    const watermarkMarkers = useMemo(() => watermarkMarkersOf(manifest), [manifest]);
     const manifestJson = useMemo(() => {
         if (!manifest) return '';
         try {
@@ -110,6 +118,21 @@ export default function AvatarLibraryDetail({ item, onClose }) {
                                 {rightsUrl}
                             </a>
                         )}
+                        {watermarked && (
+                            <div className="avatar-banner avatar-banner-warn" role="status">
+                                <div className="avatar-banner-body">
+                                    <p className="avatar-banner-title">{t('watermark.badge')}</p>
+                                    <p className="avatar-banner-text">{t('watermark.detailBody')}</p>
+                                    {watermarkMarkers.length > 0 && (
+                                        <p className="avatar-banner-text">
+                                            {t('import.watermark.markers', {
+                                                markers: watermarkMarkers.join(', '),
+                                            })}
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </section>
 
                     <section className="avatar-detail-section">
@@ -145,6 +168,14 @@ export default function AvatarLibraryDetail({ item, onClose }) {
                                                     {badge.code}
                                                 </span>
                                             )}
+                                            {assetIsWatermarked(asset) && (
+                                                <span
+                                                    className="avatar-code"
+                                                    title={t('watermark.badgeTooltip')}
+                                                >
+                                                    {t('watermark.badge')}
+                                                </span>
+                                            )}
                                         </li>
                                     );
                                 })}
@@ -156,6 +187,10 @@ export default function AvatarLibraryDetail({ item, onClose }) {
                         <h4>{t('library.detail.manifest')}</h4>
                         <pre className="avatar-detail-code">{manifestJson || '—'}</pre>
                     </section>
+
+                    {item.variant === 'rive' && (
+                        <RiveManifestEditor item={item} resolved={manifest} />
+                    )}
 
                     {exportError && (
                         <div className="avatar-banner avatar-banner-error" role="alert">

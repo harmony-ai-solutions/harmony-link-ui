@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 import useAvatarLibraryStore from '../../../store/avatarLibraryStore.js';
@@ -7,6 +7,11 @@ import {
     isRejectReasonCode,
 } from '../../../utils/avatarRejectCodes.js';
 import { AVATAR_VARIANTS } from '../../../utils/avatarLibraryUtils.js';
+import {
+    isRiveFilename,
+    resolveWatermarkGate,
+    scanRiveWatermarkFile,
+} from '../../../utils/avatarRiveWatermark.js';
 
 /** Asset kinds the import endpoint accepts (field `kind_<part>`). */
 const KIND_OPTIONS = ['', 'still', 'clip', 'poster', 'thumb', 'model', 'rive', 'manifest'];
@@ -25,6 +30,16 @@ const KIND_OPTIONS = ['', 'still', 'clip', 'poster', 'thumb', 'model', 'rive', '
  * A rejected file is NEVER dropped: the engine stores it with `usable:false`
  * and the same typed code, which is why the failure banner says so explicitly
  * and offers to open the created item.
+ *
+ * ── Rive rigs (phase 6-2) ──────────────────────────────────────────────────
+ *
+ * `.riv` files are accepted and auto-kinded `rive`. The engine's gate treats a
+ * trial watermark as a WARNING (it records `watermarked:true` rather than
+ * rejecting), so the normative "reject by default" lives HERE: the selected
+ * bytes are scanned before submit, a hit renders a rejection-style panel, and
+ * submit stays blocked until the user ticks the explicit "import anyway"
+ * override. The override rides into `provenance.watermarked`, and every surface
+ * (library card, detail, appearance picker, stage host) then shows the badge.
  *
  * @param {Object} props
  * @param {Function} props.onClose
@@ -47,6 +62,9 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
     const [files, setFiles] = useState([]);
     const [bundle, setBundle] = useState(null);
     const [localError, setLocalError] = useState('');
+    /** Pre-submit `.riv` watermark scan (phase 6-2). */
+    const [scan, setScan] = useState({ status: 'idle', markers: [] });
+    const [watermarkOverride, setWatermarkOverride] = useState(false);
 
     const bundleInputRef = useRef(null);
 
@@ -54,9 +72,16 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
 
     const onDrop = useCallback((accepted) => {
         setLocalError('');
+        // The engine only accepts `kind: rive` on a rive item (anything else is
+        // `invalid_container`), so a dropped `.riv` switches the variant for the
+        // user instead of letting them import into a sheet item by mistake.
+        if (accepted.some((file) => isRiveFilename(file?.name))) setVariant('rive');
         setFiles((current) => [
             ...current,
-            ...accepted.map((file) => ({ file, kind: '' })),
+            ...accepted.map((file) => ({
+                file,
+                kind: isRiveFilename(file?.name) ? 'rive' : '',
+            })),
         ]);
     }, []);
 
@@ -66,6 +91,52 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
         disabled: busy,
         noKeyboard: true,
     });
+
+    const riveEntries = useMemo(
+        () => files.filter((entry) => isRiveFilename(entry.file?.name) || entry.kind === 'rive'),
+        [files],
+    );
+
+    /**
+     * Scan every selected `.riv` before submit. A new file list invalidates the
+     * previous override on purpose: consent is per selection, never sticky.
+     */
+    useEffect(() => {
+        let active = true;
+        setWatermarkOverride(false);
+        if (mode !== 'files' || riveEntries.length === 0) {
+            setScan({ status: 'idle', markers: [] });
+            return () => { active = false; };
+        }
+        setScan({ status: 'scanning', markers: [] });
+        (async () => {
+            /** @type {string[]} */
+            const markers = [];
+            let unreadable = false;
+            for (const entry of riveEntries) {
+                const result = await scanRiveWatermarkFile(entry.file);
+                if (!active) return;
+                if (result === null) {
+                    unreadable = true;
+                    continue;
+                }
+                for (const marker of result.markers) {
+                    if (!markers.includes(marker)) markers.push(marker);
+                }
+            }
+            if (!active) return;
+            setScan({ status: unreadable ? 'unreadable' : 'done', markers });
+        })();
+        return () => { active = false; };
+    }, [mode, riveEntries]);
+
+    const watermarkGate = useMemo(() => resolveWatermarkGate({
+        hasRiveFile: riveEntries.length > 0,
+        watermarked: scan.markers.length > 0,
+        scanning: scan.status === 'scanning',
+        scanFailed: scan.status === 'unreadable',
+        override: watermarkOverride,
+    }), [riveEntries.length, scan.markers.length, scan.status, watermarkOverride]);
 
     const failure = importState.status === 'failed' ? importState.failure : null;
     const codes = useMemo(() => failureReasonCodes(failure), [failure]);
@@ -81,6 +152,14 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
                 setLocalError(t('import.needFiles'));
                 return;
             }
+            if (!watermarkGate.canSubmit) {
+                setLocalError(
+                    watermarkGate.reason === 'unreadable'
+                        ? t('import.watermark.unreadableBlocked')
+                        : t('import.watermark.blocked'),
+                );
+                return;
+            }
             const outcome = await importFiles({
                 name,
                 variant,
@@ -88,6 +167,10 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
                 licence,
                 rightsUrl,
                 files,
+                // Only reachable through the explicit override (the gate blocks
+                // otherwise); persisting the flag is what makes the badge
+                // survive every later list read.
+                watermarked: scan.markers.length > 0,
             });
             if (outcome.ok) onImported?.(outcome.item);
             return;
@@ -169,6 +252,9 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
     const renderSuccess = () => {
         if (importState.status !== 'done') return null;
         const alreadyInstalled = importState.result?.alreadyInstalled === true;
+        const overridden = importState.kind === 'files'
+            && watermarkOverride
+            && scan.markers.length > 0;
         return (
             <div className="avatar-banner avatar-banner-ok" role="status">
                 <div className="avatar-banner-body">
@@ -177,6 +263,9 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
                             ? (alreadyInstalled ? t('import.alreadyInstalled') : t('import.bundleDone'))
                             : t('import.done', { name })}
                     </p>
+                    {overridden && (
+                        <p className="avatar-banner-text">{t('import.watermark.imported')}</p>
+                    )}
                 </div>
             </div>
         );
@@ -372,6 +461,65 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
                         </div>
                     )}
 
+                    {scan.status === 'scanning' && (
+                        <p className="avatar-import-hint">{t('import.watermark.scanning')}</p>
+                    )}
+
+                    {watermarkGate.showPanel && importState.status !== 'done' && (
+                        <div
+                            className="avatar-banner avatar-banner-error"
+                            role="alert"
+                            data-watermark-gate={watermarkGate.reason}
+                        >
+                            <div className="avatar-banner-body">
+                                <p className="avatar-banner-title">
+                                    {scan.status === 'unreadable'
+                                        ? t('import.watermark.unreadableTitle')
+                                        : t('import.watermark.title')}
+                                </p>
+                                <p className="avatar-banner-text">
+                                    {scan.status === 'unreadable'
+                                        ? t('import.watermark.unreadableBody')
+                                        : t('import.watermark.body')}
+                                </p>
+
+                                {scan.status !== 'unreadable' && (
+                                    <>
+                                        <ul className="avatar-banner-codes">
+                                            <li>
+                                                <span className="avatar-code">watermark_detected</span>
+                                                <span className="avatar-banner-text">
+                                                    {t('reject.codes.watermark_detected')}
+                                                </span>
+                                            </li>
+                                        </ul>
+                                        {scan.markers.length > 0 && (
+                                            <p className="avatar-banner-text">
+                                                {t('import.watermark.markers', {
+                                                    markers: scan.markers.join(', '),
+                                                })}
+                                            </p>
+                                        )}
+                                        <label className="avatar-import-override">
+                                            <input
+                                                type="checkbox"
+                                                checked={watermarkOverride}
+                                                onChange={(event) => setWatermarkOverride(event.target.checked)}
+                                                disabled={busy}
+                                            />
+                                            <span>{t('import.watermark.override')}</span>
+                                        </label>
+                                        {watermarkOverride && (
+                                            <p className="avatar-banner-text">
+                                                {t('import.watermark.overrideHint')}
+                                            </p>
+                                        )}
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     {renderFailure()}
                     {renderSuccess()}
                 </div>
@@ -393,7 +541,7 @@ export default function AvatarImportDialog({ onClose, onOpenItem, onImported }) 
                         type="button"
                         className="btn-primary"
                         onClick={handleSubmit}
-                        disabled={busy || importState.status === 'done'}
+                        disabled={busy || importState.status === 'done' || (mode === 'files' && !watermarkGate.canSubmit)}
                     >
                         {busy ? t('import.submitting') : t('import.submit')}
                     </button>

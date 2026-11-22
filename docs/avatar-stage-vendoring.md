@@ -13,6 +13,7 @@ published yet (npm wiring is a later step), so this repo consumes its **built
 frontend/vendor/@soulbitsai/avatar-stage/
 ├── package.json        # publish-relevant fields only (see below)
 ├── dist/               # the built ESM + CJS bundles + type declarations
+│   └── adapters/       # sheet + rive entry points (phase 6-2)
 ├── README.md
 ├── LICENSE
 └── SYNCED-FROM.json    # {name, version, gitSha, date, source, rebuilt}

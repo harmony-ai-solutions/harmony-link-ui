@@ -17,14 +17,18 @@
  */
 
 import { createStage } from '@soulbitsai/avatar-stage';
-// Side-effect import: registers the `sheet` variant with the adapter registry.
-// Without it `createStage({variant:"sheet"})` throws `adapter_not_registered`.
+// Side-effect imports: register the variants with the adapter registry. Without
+// them `createStage({variant:"sheet"|"rive"})` throws `adapter_not_registered`.
+// The rive entry is a separate chunk whose peer runtime
+// (`@rive-app/canvas-advanced`) is only imported lazily inside `mount()`.
 import '@soulbitsai/avatar-stage/adapters/sheet';
+import '@soulbitsai/avatar-stage/adapters/rive';
 import {
     buildStageManifest,
     normalizeAvatarStateSnapshot,
     pickStageAppearance,
     STAGE_STATUS,
+    validateRiveStageManifest,
 } from '../../store/avatarStageUtils.js';
 
 /**
@@ -50,7 +54,50 @@ import {
  * @property {(resolved: object) => void} [onManifest] - fires as soon as the
  *   resolved manifest is known (so the host can show its poster while the stage
  *   is still being created).
+ * @property {Record<string, unknown>} [adapterOptions] - variant-owned options
+ *   passed to `createStage` verbatim (tests; the rive wasm location is resolved
+ *   automatically when omitted).
+ * @property {() => Promise<Record<string, unknown>>} [loadRiveAdapterOptions]
+ *   - injectable resolver for the rive wasm `locateFile` (defaults to the lazy
+ *   Vite `?url` module, which `node --test` must not evaluate).
+ * @property {(url: string) => Promise<{ok: boolean, status: number, arrayBuffer: () => Promise<ArrayBuffer>}>} [fetchBytes]
+ *   - authenticated byte fetch handed to the rive adapter for the `.riv` file.
+ *   The asset route is behind the admin-key middleware, so the adapter cannot
+ *   use the bare global fetch (media elements cannot send headers either).
  */
+
+/**
+ * The default rive `adapterOptions`: lazily load the Vite `?url` module so the
+ * wasm URL is only fetched when a rive appearance actually mounts.
+ *
+ * @returns {Promise<Record<string, unknown>|null>}
+ */
+async function defaultRiveAdapterOptions() {
+    const module = await import('./rive/riveWasm.js');
+    return module.riveAdapterOptions();
+}
+
+/**
+ * Resolve the rive adapter options, degrading to `null` (the adapter then uses
+ * its own default and reports the mount failure) instead of failing the mount
+ * before it starts.
+ *
+ * @param {(() => Promise<Record<string, unknown>>)|undefined} loader
+ * @param {((url: string) => Promise<unknown>)|undefined} fetchBytes
+ * @returns {Promise<Record<string, unknown>|null>}
+ */
+async function resolveRiveAdapterOptions(loader, fetchBytes) {
+    /** @type {Record<string, unknown>} */
+    let base = {};
+    try {
+        const loaded = await (loader ?? defaultRiveAdapterOptions)();
+        if (loaded && typeof loaded === 'object') base = { ...loaded };
+    } catch {
+        // Fall through: an injected byte fetch is still worth handing over.
+    }
+    if (typeof fetchBytes === 'function') base.fetchBytes = fetchBytes;
+    return Object.keys(base).length > 0 ? base : null;
+}
 
 /**
  * Fetch state, build the stage, replay the snapshot and start frames.
@@ -61,6 +108,7 @@ import {
  *   snapshot: import('@soulbitsai/avatar-stage').AvatarStateSnapshot,
  *   manifest: import('@soulbitsai/avatar-stage').AppearanceManifest,
  *   resolved: object,
+ *   manifestIssues: import('@soulbitsai/avatar-stage/adapters/rive').RiveManifestIssue[],
  * }>}
  */
 export async function mountAvatarStage(options) {
@@ -78,6 +126,9 @@ export async function mountAvatarStage(options) {
         onError,
         onState,
         onManifest,
+        adapterOptions,
+        loadRiveAdapterOptions,
+        fetchBytes,
     } = options;
 
     if (typeof entityId !== 'string' || entityId === '') {
@@ -109,6 +160,27 @@ export async function mountAvatarStage(options) {
     const manifest = buildStageManifest({ resolved, appearance });
     onManifest?.(resolved);
 
+    // 3a. Rive manifests carry artboard/state-machine/mapping authoring in
+    //     `manifest_json`. The shared validator never throws and missing
+    //     artboard/SM names are warnings (the runtime falls back), so issues are
+    //     surfaced as stage warnings without blocking the mount.
+    const riveValidation = validateRiveStageManifest(resolved);
+    const manifestIssues = riveValidation?.issues ?? [];
+    for (const issue of manifestIssues) {
+        onWarning?.({
+            code: `rive_manifest_${issue.code}`,
+            message: `${issue.path === '' ? 'manifest' : issue.path}: ${issue.message}`,
+            severity: issue.severity,
+        });
+    }
+
+    // 3b. A rive appearance needs the host's wasm URL; the lazy Vite module is
+    //     only loaded here (sheet/VRM mounts never touch it).
+    const resolvedAdapterOptions = adapterOptions
+        ?? (manifest.variant === 'rive'
+            ? await resolveRiveAdapterOptions(loadRiveAdapterOptions, fetchBytes)
+            : null);
+
     // 4. Create the stage and mount the adapter on the container.
     const stage = await createStageImpl({
         variant: manifest.variant,
@@ -120,6 +192,7 @@ export async function mountAvatarStage(options) {
         onWarning,
         onError,
         onState,
+        ...(resolvedAdapterOptions ? { adapterOptions: resolvedAdapterOptions } : {}),
     });
 
     // 5. Seed from the snapshot, then start frames. The snapshot is queued and
@@ -128,7 +201,7 @@ export async function mountAvatarStage(options) {
     stage.start();
 
     onStatus?.(STAGE_STATUS.READY, null);
-    return { stage, snapshot, manifest, resolved };
+    return { stage, snapshot, manifest, resolved, manifestIssues };
 }
 
 /**

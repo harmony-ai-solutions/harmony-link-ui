@@ -14,6 +14,11 @@
 import { create } from 'zustand';
 import * as defaultService from '../services/avatar/avatarProfileService.js';
 import { normalizeImportFailure } from '../utils/avatarRejectCodes.js';
+import {
+    importProvenance,
+    isWatermarkedItem,
+    isWatermarkedManifest,
+} from '../utils/avatarRiveWatermark.js';
 
 /**
  * @typedef {Object} ImportState
@@ -106,6 +111,40 @@ export function createAvatarLibraryStore(service = defaultService) {
         },
 
         /**
+         * Promote the engine's watermark flag into `provenance.watermarked`.
+         *
+         * The library LIST route does not send assets, so `provenance` is the
+         * only durable place the card/picker badge can read from. The engine
+         * (`.riv` gate) records the flag on the asset; after an import we read
+         * the resolved manifest once and, when it is watermarked, PUT that fact
+         * into provenance. Best effort: a failed reconcile never fails the
+         * import, and it never *removes* a flag.
+         *
+         * @param {string} itemId
+         * @param {unknown} baseProvenance
+         * @returns {Promise<boolean>} true when provenance was updated
+         */
+        reconcileWatermarkProvenance: async (itemId, baseProvenance) => {
+            if (typeof itemId !== 'string' || itemId === '') return false;
+            if (isWatermarkedItem({ provenance: baseProvenance })) return false;
+            if (typeof service.getLibraryManifest !== 'function'
+                || typeof service.updateLibraryItem !== 'function') {
+                return false;
+            }
+            try {
+                const resolved = await service.getLibraryManifest(itemId);
+                if (!isWatermarkedManifest(resolved)) return false;
+                const provenance = baseProvenance && typeof baseProvenance === 'object'
+                    ? { ...baseProvenance, watermarked: true }
+                    : { source: 'import', watermarked: true };
+                await service.updateLibraryItem(itemId, { provenance });
+                return true;
+            } catch {
+                return false;
+            }
+        },
+
+        /**
          * Create an item from uploaded files.
          *
          * The engine's contract: the item is created first, then each file is
@@ -114,7 +153,9 @@ export function createAvatarLibraryStore(service = defaultService) {
          * item id so the banner can offer "open the item".
          *
          * @param {{name: string, variant: string, author?: string, licence?: string,
-         *   rightsUrl?: string, files: Array<{file: File|Blob, kind?: string}>}} input
+         *   rightsUrl?: string, files: Array<{file: File|Blob, kind?: string}>,
+         *   watermarked?: boolean}} input - `watermarked` is set ONLY after the
+         *   dialog's explicit "import anyway" override (phase 6-2).
          * @returns {Promise<{ok: boolean, item?: Object, result?: Object,
          *   failure?: Object, error?: string}>}
          */
@@ -130,15 +171,15 @@ export function createAvatarLibraryStore(service = defaultService) {
 
             set({ importState: { status: 'running', kind: 'files', created: 0 } });
             let item = null;
+            const provenance = importProvenance(input, input.watermarked === true);
             try {
-                const provenance = { source: 'import' };
-                if (input.author) provenance.author = String(input.author).trim();
-                if (input.licence) provenance.licence = String(input.licence).trim();
-                if (input.rightsUrl) provenance.rights_url = String(input.rightsUrl).trim();
                 item = await service.createLibraryItem({ name, variant, provenance });
                 set({ importState: { status: 'running', kind: 'files', itemId: item?.id ?? null, created: 1 } });
 
                 const result = await service.importLibraryAssets(item.id, files);
+                // The engine is authoritative: if its gate flagged the rig, the
+                // badge must show even when the local pre-scan missed it.
+                await get().reconcileWatermarkProvenance(item.id, item?.provenance ?? provenance);
                 set({
                     importState: {
                         status: 'done',
@@ -183,6 +224,10 @@ export function createAvatarLibraryStore(service = defaultService) {
             set({ importState: { status: 'running', kind: 'bundle' } });
             try {
                 const result = await service.installLibraryBundle(file, { source });
+                // A `.sba` can carry a watermarked rig too; mirror the engine's
+                // asset flag into provenance so the badge survives every list
+                // read (best effort, never fails the install).
+                await get().reconcileWatermarkProvenance(result?.item?.id, result?.item?.provenance);
                 set({
                     importState: {
                         status: 'done',
@@ -198,6 +243,43 @@ export function createAvatarLibraryStore(service = defaultService) {
                 const failure = normalizeImportFailure(error);
                 set({ importState: { status: 'failed', kind: 'bundle', failure } });
                 return { ok: false, failure };
+            }
+        },
+
+        /**
+         * Persist an authored variant manifest into the item's `manifest_json`.
+         *
+         * The engine's 1-3 library update route is `PUT /api/avatar/library/:id`
+         * with a `manifest_json` object (the shared client's
+         * `updateLibraryItem(itemId, {manifest})`), so the 6-2 mapping editor
+         * writes through the existing CRUD surface — no invented endpoint.
+         *
+         * @param {string} itemId
+         * @param {Record<string, unknown>} manifestInput - authored JSON object
+         * @returns {Promise<{ok: boolean, item?: Object, error?: string}>}
+         */
+        saveManifest: async (itemId, manifestInput) => {
+            if (typeof itemId !== 'string' || itemId === '') {
+                return { ok: false, error: 'a library item id is required' };
+            }
+            if (!manifestInput || typeof manifestInput !== 'object' || Array.isArray(manifestInput)) {
+                return { ok: false, error: 'the manifest must be a JSON object' };
+            }
+            try {
+                const item = await service.updateLibraryItem(itemId, { manifest: manifestInput });
+                try {
+                    const resolved = await service.getLibraryManifest(itemId);
+                    set((state) => ({
+                        manifestById: { ...state.manifestById, [itemId]: resolved },
+                    }));
+                } catch {
+                    /* the cache refresh is not part of the write contract */
+                }
+                await get().loadLibrary();
+                return { ok: true, item };
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                return { ok: false, error: message };
             }
         },
 

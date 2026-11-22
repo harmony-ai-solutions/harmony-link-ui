@@ -20,6 +20,7 @@ import DirectoryBrowserModal from './integrations/DirectoryBrowserModal.jsx';
 import useCloudAccount from '../hooks/useCloudAccount.js';
 import useDynamicBackgroundStore, { BACKGROUND_VARIANTS, AURA_STYLES } from '../store/dynamicBackgroundStore';
 import useUIModeStore, { UI_MODES, isModeAllowed } from '../store/uiModeStore';
+import useAvatarStageStore from '../store/avatarStageStore';
 import Toggle from './ui/Toggle.jsx';
 import Tooltip from './ui/Tooltip.jsx';
 import PageHeader from './ui/PageHeader.jsx';
@@ -91,6 +92,12 @@ const GeneralSettingsView = ({ generalSettings, saveGeneralSettings }) => {
     // switch and persist the choice into config.general.uimode.
     const uiMode = useUIModeStore((s) => s.mode);
     const setStoreMode = useUIModeStore((s) => s.setMode);
+
+    // Avatar view modes (avatar feature phase 3-2): the user-level global
+    // opt-out. It is a per-install preference persisted by avatarStageStore,
+    // NOT engine config — the engine never stores view-mode state.
+    const avatarsOff = useAvatarStageStore((s) => s.avatarsOff);
+    const setAvatarsOff = useAvatarStageStore((s) => s.setAvatarsOff);
     const [modeConfirmVisible, setModeConfirmVisible] = useState(false);
     const [pendingMode, setPendingMode] = useState(null);
 
@@ -1110,6 +1117,36 @@ const GeneralSettingsView = ({ generalSettings, saveGeneralSettings }) => {
                                     </div>
                                 </div>
                             )}
+                        </div>
+                    </div>
+                </section>
+                )}
+
+                {/* Avatars Section — user-level "avatars off" (avatar feature
+                    phase 3-2). It is the documented way back when the mode pill
+                    is hidden, which is why it lives in settings rather than in
+                    the chat surface. */}
+                {activeSection === 'appearance' && (
+                <section className="animate-in fade-in slide-in-from-bottom-2 duration-500 delay-200">
+                    <h2 className="text-lg font-bold text-text-primary pb-2 mb-6 flex items-center gap-3">
+                        <span className="text-gradient-primary">{t('avatar:settings.sectionTitle')}</span>
+                    </h2>
+                    <div className="card p-4 cursor-pointer group" onClick={() => setAvatarsOff(!avatarsOff)}>
+                        <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-4">
+                                <svg className="w-5 h-5 text-accent-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                </svg>
+                                <div>
+                                    <h3 className="text-sm font-bold text-text-primary group-hover:text-accent-primary transition-colors">
+                                        {t('avatar:settings.avatarsOff.label')}
+                                    </h3>
+                                    <p className="text-[11px] text-text-muted">
+                                        {t('avatar:settings.avatarsOff.description')}
+                                    </p>
+                                </div>
+                            </div>
+                            <Toggle checked={avatarsOff} onChange={(e) => setAvatarsOff(e.target.checked)} />
                         </div>
                     </div>
                 </section>

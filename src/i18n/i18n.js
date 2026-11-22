@@ -15,6 +15,7 @@ import charactersEn from './locales/en/characters.json';
 import personasEn from './locales/en/personas.json';
 import chatEn from './locales/en/chat.json';
 import uiModeEn from './locales/en/uiMode.json';
+import avatarEn from './locales/en/avatar.json';
 
 const resources = {
   en: {
@@ -29,6 +30,7 @@ const resources = {
     personas: personasEn,
     chat: chatEn,
     uiMode: uiModeEn,
+    avatar: avatarEn,
   },
 };
 

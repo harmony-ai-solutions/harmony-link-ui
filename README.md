@@ -216,6 +216,14 @@ src/
 └── utils/              # Utility functions
 ```
 
+## Vendored Dependencies
+
+`@soulbitsai/avatar-stage` (the shared avatar stage bundle) is unpublished, so
+this repo consumes its built `dist/` from `vendor/@soulbitsai/avatar-stage`
+through a `file:` dependency. Refresh it only with
+`node scripts/sync-avatar-stage.mjs` and commit the resulting `vendor/` tree —
+see [docs/avatar-stage-vendoring.md](docs/avatar-stage-vendoring.md).
+
 ## Contributing
 
 1. Fork the repository

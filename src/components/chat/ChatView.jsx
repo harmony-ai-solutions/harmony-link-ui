@@ -293,6 +293,7 @@ const ChatView = ({ onNavigate }) => {
                         personas={personas}
                         onOwnEntityChange={setOwnEntityId}
                         onBack={handleBack}
+                        onNavigate={onNavigate}
                     />
                 ) : (
                     <ChatListView

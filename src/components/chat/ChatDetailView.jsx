@@ -52,6 +52,12 @@ import { MessageIcon } from '../../constants/icons.jsx';
 import ConfirmDialog from '../modals/ConfirmDialog.jsx';
 import InputDialog from '../modals/InputDialog.jsx';
 import useUIModeStore, { isModeAllowed } from '../../store/uiModeStore.js';
+import useAvatarStageStore from '../../store/avatarStageStore.js';
+import { appearanceCountOf, loadPanelWidth, resolveEntityStageMode, savePanelWidth } from '../../store/avatarStageUtils.js';
+import { AvatarStageProbe } from '../avatar/AvatarStageHost.jsx';
+import AvatarStageSurface from '../avatar/AvatarStageSurface.jsx';
+import ModePillDock from '../avatar/ModePillDock.jsx';
+import AddAppearanceAffordance from '../avatar/AddAppearanceAffordance.jsx';
 import { toast } from '../../store/toastStore.js';
 import { translate } from '../../i18n/translate.js';
 
@@ -64,7 +70,7 @@ import { translate } from '../../i18n/translate.js';
  * mark-read triggers (first page + window focus) and the disabled-AI banner
  * that replaces the composer.
  */
-const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEntityChange }) => {
+const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEntityChange, onNavigate }) => {
     const { t } = useTranslation();
     const messages = useChatStore((s) => s.messages);
     /**
@@ -230,6 +236,38 @@ const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEnti
 
     const aiDisabled = threadRow.entity_disabled;
     const threadName = conversation.title || threadRow.companion_display_name || partnerId;
+
+    // ── Avatar stage (desktop view modes, phase 3-2) ─────────────────────
+    // The probe fills the appearance count BEFORE a stage exists, so the dock
+    // can be enabled/disabled without instantiating anything (chat-only is a
+    // zero-rendering guarantee — a REST read is not rendering).
+    const avatarSnapshot = useAvatarStageStore((s) => s.activeAppearanceByEntity[partnerId]);
+    const avatarAvatarsOff = useAvatarStageStore((s) => s.avatarsOff);
+    const avatarAppearanceCount = appearanceCountOf(avatarSnapshot);
+    // Subscribed selector: resolveEntityStageMode reads `modeByEntity` and
+    // `avatarsOff`, so selecting a mode re-renders this view. Calling the
+    // store ACTION in render would not subscribe to its inputs.
+    const avatarMode = useAvatarStageStore(
+        (s) => resolveEntityStageMode(s, partnerId, avatarAppearanceCount),
+    );
+    const exitFullscreen = useAvatarStageStore((s) => s.exitFullscreen);
+    /**
+     * Side-by-side width. Owned here (not in the chrome) because the surface
+     * element is the flex sibling of the chat column; persisted on commit
+     * (pointer release / arrow key), never per frame.
+     */
+    const [avatarPanelWidth, setAvatarPanelWidth] = useState(() => loadPanelWidth());
+    const handlePanelResize = useCallback((width, options) => {
+        setAvatarPanelWidth(width);
+        if (options?.commit) savePanelWidth(width);
+    }, []);
+    /**
+     * Appearance management destination. Phase 4-2 builds the library/editor
+     * UI; until then the character profile editor is the screen that owns
+     * appearance bindings, so the affordance is never a dead end. It only
+     * NAVIGATES — it never creates, imports or binds anything (contract §2).
+     */
+    const handleManageAppearances = () => onNavigate?.('characters');
 
     /**
      * The character's AUTHORED alternate greetings (Task 02-7 step 3).
@@ -867,6 +905,10 @@ const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEnti
 
     return (
         <div className={prefsClass}>
+            {/* Snapshot probe: read-only, renders nothing, and is what lets the
+                dock know the appearance count before any stage exists. */}
+            <AvatarStageProbe entityId={partnerId} surface="chat" />
+
             {/* Header */}
             <div className="chat-detail-header">
                 <button type="button" className="chat-detail-back" onClick={onBack}
@@ -946,7 +988,27 @@ const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEnti
                 </Tooltip>
             </div>
 
-            <div className={`chat-detail-body ${showWireInspector && showWire ? 'chat-detail-body-with-wire' : ''}`}>
+            {/* Avatar mode dock (phase 3-2). Its own visibility rules decide
+                everything: hidden under avatarsOff / in chat-only-locked
+                surfaces, disabled (visible) with zero appearances. In fullscreen
+                the dock lives in the HUD instead. */}
+            {avatarMode !== 'fullscreen' && !avatarAvatarsOff && (
+                <div className="chat-detail-avatar-bar">
+                    <ModePillDock
+                        entityId={partnerId}
+                        appearanceCount={avatarAppearanceCount}
+                        surface="chat"
+                    />
+                    {avatarAppearanceCount === 0 && !avatarAvatarsOff && (
+                        <AddAppearanceAffordance
+                            entityId={partnerId}
+                            onNavigate={handleManageAppearances}
+                        />
+                    )}
+                </div>
+            )}
+
+            <div className={`chat-detail-body ${showWireInspector && showWire ? 'chat-detail-body-with-wire' : ''} ${avatarMode === 'side-by-side' ? 'chat-detail-body-with-stage' : ''}`.trim()}>
                 {/* Developer wire inspector (D7) — Dev mode only. */}
                 {showWireInspector && showWire && (
                     <ChatWireInspector
@@ -1145,6 +1207,27 @@ const ChatDetailView = ({ conversation, ownEntityId, personas, onBack, onOwnEnti
                     />
                 )}
                 </div>
+
+                {/* The stage surface (phase 3-2). ONE surface element serves
+                    both stage modes: side-by-side = an in-flow flex sibling
+                    with a draggable width, fullscreen = the same node fixed over
+                    the viewport. Keeping the node (and the host inside it)
+                    stable is what makes side-by-side ↔ fullscreen `none` in the
+                    shared transition table — no re-create, no re-seed. */}
+                {(avatarMode === 'side-by-side' || avatarMode === 'fullscreen') && (
+                    <AvatarStageSurface
+                        entityId={partnerId}
+                        appearanceCount={avatarAppearanceCount}
+                        mode={avatarMode}
+                        panelWidth={avatarPanelWidth}
+                        onPanelResize={handlePanelResize}
+                        title={threadName}
+                        messages={messages}
+                        ownEntityId={ownEntityId}
+                        onExit={() => exitFullscreen(partnerId)}
+                        onAddAppearance={handleManageAppearances}
+                    />
+                )}
             </div>
 
             {/* Overlays */}

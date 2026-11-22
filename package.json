@@ -9,11 +9,13 @@
     "build": "vite build",
     "build:speech-engine": "vite build --mode speech-engine",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test",
+    "sync:avatar-stage": "node scripts/sync-avatar-stage.mjs"
   },
   "dependencies": {
     "@harmony-ai-solutions/soulbits-api-client": "github:harmony-ai-solutions/soulbits-api-client-js#1717da5a5116eca230d5c3946b376e0802fb0c96",
     "@harmony-ai/harmonyspeech": "^0.1.1",
+    "@soulbitsai/avatar-stage": "file:./vendor/@soulbitsai/avatar-stage",
     "@headlessui/react": "^2.2.7",
     "@monaco-editor/react": "^4.7.0",
     "@tailwindcss/postcss": "^4.1.12",

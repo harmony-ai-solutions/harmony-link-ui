@@ -1,0 +1,63 @@
+{
+  "modes": {
+    "label": "Avatar view mode",
+    "chat-only": {
+      "label": "Chat",
+      "tooltip": "Chat only — no avatar is shown or loaded."
+    },
+    "side-by-side": {
+      "label": "Side by side",
+      "tooltip": "Show the avatar beside the conversation."
+    },
+    "fullscreen": {
+      "label": "Fullscreen",
+      "tooltip": "Voice-first call mode: the avatar fills the screen with a transcript drawer."
+    }
+  },
+  "stage": {
+    "loading": "Preparing avatar",
+    "unavailable": "Avatar unavailable"
+  },
+  "panel": {
+    "label": "Avatar stage",
+    "resize": "Resize avatar panel"
+  },
+  "chrome": {
+    "mic": "Microphone",
+    "micSoon": "Microphone capture in the stage is coming in a later update.",
+    "fullscreen": "Enter fullscreen",
+    "collapse": "Hide avatar"
+  },
+  "capabilities": {
+    "camera": {
+      "label": "Camera",
+      "tooltip": "⚑ Camera — streaming your camera into the entity's perception arrives with Phase 10 (perception inputs)."
+    },
+    "realtime-chat-in-fullscreen": {
+      "label": "Realtime chat",
+      "tooltip": "⚑ Realtime chat — speech-to-speech conversation in call mode is planned but not scheduled yet."
+    }
+  },
+  "fullscreen": {
+    "title": "Call mode",
+    "transcript": "Transcript",
+    "showTranscript": "Show transcript (T)",
+    "hideTranscript": "Hide transcript (T)",
+    "transcriptEmpty": "Nothing has been said yet.",
+    "transcriptHint": "Press T to toggle this drawer. Press Esc to leave fullscreen.",
+    "exit": "Leave fullscreen (Esc)",
+    "osEnter": "Go OS fullscreen",
+    "osExit": "Leave OS fullscreen",
+    "osToggle": "Toggle OS fullscreen"
+  },
+  "empty": {
+    "addAppearance": "+ Add appearance"
+  },
+  "settings": {
+    "sectionTitle": "Avatars",
+    "avatarsOff": {
+      "label": "Turn avatars off",
+      "description": "Hide every avatar stage and force chat-only everywhere. Your per-character mode choice is kept and restored when you turn avatars back on."
+    }
+  }
+}

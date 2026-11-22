@@ -28,7 +28,12 @@ import {
     resolveEntityStageMode,
     shouldMountStage,
 } from './avatarStageUtils.js';
-import { mountAvatarStage, teardownAvatarStage } from '../components/avatar/avatarStageController.js';
+import { expressionChipView } from './avatarStageEvents.js';
+import {
+    mountAvatarStage,
+    reloadAvatarStageAppearance,
+    teardownAvatarStage,
+} from '../components/avatar/avatarStageController.js';
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -39,6 +44,7 @@ function resetStore(patch = {}) {
         avatarsOff: false,
         previousModeByEntity: {},
         activeAppearanceByEntity: {},
+        currentExpressionByEntity: {},
         stageStatus: 'idle',
         stageError: null,
         ...patch,
@@ -511,4 +517,140 @@ test('the store delegates to the shared resolver rather than re-implementing it'
         'fullscreen',
     );
     resetStore();
+});
+
+// ── 8. chat-open seed + appearance hot-swap (Phase 4-1 wiring) ────────────
+
+test('ensureAvatarState reuses the cache, coalesces callers and force-refetches', async () => {
+    resetStore();
+    let fetches = 0;
+    const fetchState = async (entityId) => {
+        fetches += 1;
+        // A slow read: both callers must join THIS one.
+        await new Promise((resolve) => setImmediate(resolve));
+        return stateBody(entityId);
+    };
+
+    const [first, second] = await Promise.all([
+        useAvatarStageStore.getState().ensureAvatarState('e1', fetchState),
+        useAvatarStageStore.getState().ensureAvatarState('e1', fetchState),
+    ]);
+    assert.equal(fetches, 1, 'concurrent callers share one request');
+    assert.equal(first.entity_id, 'e1');
+    assert.deepEqual(first, second);
+    assert.equal(useAvatarStageStore.getState().appearanceCountFor('e1'), 2, 'the cache is seeded');
+
+    // Warm cache: no request at all (the chat-open path).
+    await useAvatarStageStore.getState().ensureAvatarState('e1', fetchState);
+    assert.equal(fetches, 1);
+
+    // The appearance path refetches.
+    await useAvatarStageStore.getState().ensureAvatarState('e1', fetchState, { force: true });
+    assert.equal(fetches, 2);
+
+    // Junk input degrades to null; an unknown entity without a fetcher also.
+    assert.equal(await useAvatarStageStore.getState().ensureAvatarState('', fetchState), null);
+    assert.equal(await useAvatarStageStore.getState().ensureAvatarState('e2'), null);
+    assert.equal(fetches, 2);
+
+    resetStore();
+});
+
+test('the store expression feed is what a read-only chip renders', () => {
+    resetStore();
+    assert.equal(expressionChipView(useAvatarStageStore.getState().currentExpressionFor('e1')), null);
+
+    useAvatarStageStore.getState().setEntityExpression('e1', {
+        entity_id: 'e1',
+        emotional_state: 'happy',
+        facial_expression: 'smile',
+        expression_key: 'joy',
+        expression_set: 'character',
+        source: 'turn',
+        dominant_emotion: 'joy',
+        dominant_intensity: 0.72,
+    });
+    const chip = expressionChipView(useAvatarStageStore.getState().currentExpressionFor('e1'));
+    assert.equal(chip.key, 'joy');
+    assert.equal(chip.emotionalState, 'happy');
+    assert.equal(chip.source, 'turn');
+    assert.equal(chip.intensity, 0.72);
+
+    // The feed is per entity, junk is dropped and null clears.
+    assert.equal(useAvatarStageStore.getState().currentExpressionFor('e2'), null);
+    useAvatarStageStore.getState().setEntityExpression('e2', 'nope');
+    assert.equal(useAvatarStageStore.getState().currentExpressionFor('e2'), null);
+    useAvatarStageStore.getState().setEntityExpression('e1', null);
+    assert.equal(useAvatarStageStore.getState().currentExpressionFor('e1'), null);
+    resetStore();
+});
+
+/** A live-stage double with the appearance surface the reload path needs. */
+function fakeLiveStage({ id = 'a1', libraryItemId = 'lib-a1', variant = 'sheet' } = {}) {
+    return {
+        variant,
+        manifest: { id, library_item_id: libraryItemId, variant },
+        loaded: [],
+        getManifest() { return this.manifest; },
+        async loadAppearance(manifest) {
+            this.loaded.push(manifest);
+            this.manifest = manifest;
+        },
+    };
+}
+
+test('reloadAvatarStageAppearance swaps the manifest on the SAME stage instance', async () => {
+    const stage = fakeLiveStage({ id: 'a1', libraryItemId: 'lib-a1' });
+    const result = await reloadAvatarStageAppearance({
+        entityId: 'e1',
+        stage,
+        fetchState: async (entityId) => stateBody(entityId, [appearance('a2', 'lib-a2')]),
+        fetchManifest: async (libraryItemId) => resolvedManifest(libraryItemId),
+    });
+
+    assert.equal(result.changed, true);
+    assert.equal(result.requiresRemount, false);
+    assert.equal(stage.loaded.length, 1, 'the same instance takes the new manifest');
+    assert.equal(stage.loaded[0].id, 'a2');
+    assert.equal(stage.loaded[0].library_item_id, 'lib-a2');
+    assert.equal(result.snapshot.active_appearance.id, 'a2', 'the fresh snapshot comes back for the cache');
+    assert.equal(typeof stage.destroy, 'undefined', 'nothing is torn down for a hot-swap');
+});
+
+test('reloadAvatarStageAppearance refuses a no-op and a variant change', async () => {
+    const stage = fakeLiveStage({ id: 'a2', libraryItemId: 'lib-a2' });
+    const noop = await reloadAvatarStageAppearance({
+        entityId: 'e1',
+        stage,
+        fetchState: async (entityId) => stateBody(entityId, [appearance('a2', 'lib-a2')]),
+        fetchManifest: async (libraryItemId) => resolvedManifest(libraryItemId),
+    });
+    assert.equal(noop.changed, false, 'a duplicate event must not reload');
+    assert.equal(stage.loaded.length, 0);
+
+    // A different variant cannot ride the live stage (createStage pins it).
+    const remount = await reloadAvatarStageAppearance({
+        entityId: 'e1',
+        stage,
+        fetchState: async (entityId) => stateBody(entityId, [appearance('a3', 'lib-a3')]),
+        fetchManifest: async (libraryItemId) => ({ ...resolvedManifest(libraryItemId), variant: 'vrm' }),
+    });
+    assert.equal(remount.changed, false);
+    assert.equal(remount.requiresRemount, true);
+    assert.equal(stage.loaded.length, 0, 'the host recreates instead');
+
+    // No appearance ⇒ nothing to load, no throw.
+    const empty = await reloadAvatarStageAppearance({
+        entityId: 'e1',
+        stage,
+        fetchState: async (entityId) => stateBody(entityId, []),
+        fetchManifest: async (libraryItemId) => resolvedManifest(libraryItemId),
+    });
+    assert.equal(empty.manifest, null);
+    assert.equal(empty.changed, false);
+
+    await assert.rejects(
+        reloadAvatarStageAppearance({ entityId: 'e1', stage: null, fetchState: async () => stateBody('e1') }),
+        /live stage handle/,
+    );
 });

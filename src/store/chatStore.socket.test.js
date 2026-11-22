@@ -49,11 +49,24 @@ class FakeWebSocket {
 
 globalThis.WebSocket = FakeWebSocket;
 
-/** REST double for the reconnect-tail seam (only that test calls fetch). */
+/**
+ * REST double. `nextBody` answers the reconnect-tail reads; `jsonByUrl` holds
+ * per-test overrides so the avatar endpoints (state snapshot / resolved
+ * manifest) answer their own documents. Fragments are matched in insertion
+ * order, so a test can re-point an override by setting the same key again.
+ */
 let nextBody = { messages: [] };
-globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => nextBody });
+const jsonByUrl = new Map();
+globalThis.fetch = async (url) => {
+    const target = String(url ?? '');
+    for (const [fragment, body] of jsonByUrl) {
+        if (target.includes(fragment)) return { ok: true, status: 200, json: async () => body };
+    }
+    return { ok: true, status: 200, json: async () => nextBody };
+};
 
 const { default: useChatStore } = await import('./chatStore.js');
+const { default: useAvatarStageStore } = await import('./avatarStageStore.js');
 
 const CONVERSATION = {
     entityId: 'ai1',
@@ -66,6 +79,17 @@ const CONVERSATION = {
 /** Fresh registry + the open conversation, as `openConversation` leaves it. */
 function reset(conversation = CONVERSATION) {
     FakeWebSocket.instances = [];
+    jsonByUrl.clear();
+    useAvatarStageStore.getState().unregisterStageHandle('ai1');
+    useAvatarStageStore.setState({
+        modeByEntity: {},
+        avatarsOff: false,
+        previousModeByEntity: {},
+        activeAppearanceByEntity: {},
+        currentExpressionByEntity: {},
+        stageStatus: 'idle',
+        stageError: null,
+    });
     useChatStore.setState({
         activeConversation: conversation,
         messages: [],
@@ -75,6 +99,63 @@ function reset(conversation = CONVERSATION) {
         sessionErrors: [],
         wireFrames: [],
     });
+}
+
+/** Let the fire-and-forget avatar promises (state → manifest → load) settle. */
+async function settle(times = 8) {
+    for (let i = 0; i < times; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** `CharacterAppearanceSync` (avatar state snapshot entry). */
+const appearance = (id, libraryItemId = `lib-${id}`, expressionKeys = null, stanceKeys = null) => ({
+    id,
+    character_profile_id: 'profile-1',
+    library_item_id: libraryItemId,
+    label: id,
+    gating_text: '',
+    visibility: 'visible',
+    expression_keys_json: expressionKeys,
+    stance_keys_json: stanceKeys,
+    is_active: 1,
+    sort_order: 0,
+    created_at: '2026-11-22T00:00:00Z',
+    updated_at: '2026-11-22T00:00:00Z',
+    deleted_at: null,
+});
+
+/** `GET /api/avatar/entities/:id/state`. */
+const stateBody = (appearances = []) => ({
+    entity_id: 'ai1',
+    current_expression: null,
+    active_appearance: appearances[0] ?? null,
+    available_appearances: appearances,
+    expression_set_ref: { set: 'character', registry: true, presences: [] },
+});
+
+/** `GET /api/avatar/library/:id/manifest`. */
+const resolvedManifest = (libraryItemId) => ({
+    library_item_id: libraryItemId,
+    name: 'Sheet avatar',
+    variant: 'sheet',
+    manifest: { entries: {} },
+    assets: [],
+});
+
+/** A registered stage double (the store's dispatch seam). */
+function fakeStageHandle(extra = {}) {
+    return {
+        variant: 'sheet',
+        dispatched: [],
+        loaded: [],
+        destroyed: false,
+        manifest: { id: 'a1', library_item_id: 'lib-a1', variant: 'sheet' },
+        dispatch(event) { this.dispatched.push(event); },
+        snapshot() { return {}; },
+        destroy() { this.destroyed = true; },
+        getManifest() { return this.manifest; },
+        async loadAppearance(manifest) { this.loaded.push(manifest); this.manifest = manifest; },
+        ...extra,
+    };
 }
 
 /**
@@ -99,6 +180,8 @@ function socketFor(instances, entityId) {
 afterEach(() => {
     useChatStore.setState({ activeConversation: CONVERSATION });
     useChatStore.getState().closeSocket();
+    useAvatarStageStore.getState().unregisterStageHandle('ai1');
+    jsonByUrl.clear();
 });
 
 /** Deliver an INIT_ENTITY SUCCESS exactly as the engine does. */
@@ -519,3 +602,210 @@ test('a reconnect tail read still updates a row it already knows by id', async (
     assert.equal(messages[0].content, 'edited text', 'same-id rows still merge their fields');
     assert.equal(messages[0].is_read, true);
 });
+
+// ── Avatar stage wiring (phase 4-1) ───────────────────────────────────────
+//
+// The engine broadcasts `AI_EXPRESSION_UPDATE` / `APPEARANCE_UPDATE` to an
+// entity's sessions and asks each presence to register at session start
+// (`avatar/handlers.go` RequestCapabilitiesEvent → pending events, ~500 ms
+// after INIT). These tests drive those frames through the REAL socket double
+// into the REAL store, and assert the stage/store outcome — not internals.
+
+test('AI_EXPRESSION_UPDATE feeds the store and the live stage, and never the history', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    partner.deliver({
+        event_id: 'expr-1',
+        event_type: 'AI_EXPRESSION_UPDATE',
+        status: 'SUCCESS',
+        payload: {
+            emotional_state: 'happy',
+            facial_expression: 'smile',
+            expression_key: 'joy',
+            expression_set: 'character',
+            source: 'turn',
+            dominant_emotion: 'joy',
+            dominant_intensity: 0.72,
+            entity_id: 'ai1',
+            message_id: 'm-1',
+        },
+    });
+
+    const stored = useAvatarStageStore.getState().currentExpressionFor('ai1');
+    assert.equal(stored.expression_key, 'joy', 'the snake_case payload is parsed verbatim');
+    assert.equal(stored.dominant_intensity, 0.72);
+
+    assert.equal(stage.dispatched.length, 1, 'the live stage got the StageEvent');
+    assert.equal(stage.dispatched[0].type, 'AI_EXPRESSION_UPDATE');
+    assert.equal(stage.dispatched[0].payload.expression_key, 'joy');
+
+    assert.deepEqual(useChatStore.getState().messages, [], 'a face is not a message');
+});
+
+test('APPEARANCE_UPDATE hot-swaps the manifest on the same stage instance', async () => {
+    reset();
+    jsonByUrl.set('/avatar/entities/ai1/state', stateBody([appearance('a1')]));
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+
+    const instances = await connect();
+    await settle();
+    assert.equal(useAvatarStageStore.getState().activeAppearanceByEntity.ai1.active_appearance.id, 'a1');
+
+    // The engine re-points the binding (phase 8 reveal), then announces it.
+    jsonByUrl.set('/avatar/entities/ai1/state', stateBody([appearance('a2')]));
+    jsonByUrl.set('/avatar/library/lib-a2/manifest', resolvedManifest('lib-a2'));
+
+    socketFor(instances, 'ai1').deliver({
+        event_id: 'app-1',
+        event_type: 'APPEARANCE_UPDATE',
+        status: 'SUCCESS',
+        payload: { entity_id: 'ai1', appearance_id: 'a2', reason: 'reveal' },
+    });
+    await settle();
+
+    assert.equal(stage.destroyed, false, 'the instance survives the swap');
+    assert.equal(stage.loaded.length, 1, 'the new manifest is loaded on it');
+    assert.equal(stage.loaded[0].id, 'a2');
+    assert.equal(stage.loaded[0].library_item_id, 'lib-a2');
+    assert.ok(
+        stage.dispatched.some((event) => event.type === 'APPEARANCE_UPDATE'),
+        'the reducer also saw the update (preview/reason)',
+    );
+    assert.equal(
+        useAvatarStageStore.getState().activeAppearanceByEntity.ai1.active_appearance.id,
+        'a2',
+        'the cached snapshot follows the engine',
+    );
+});
+
+test('AVATAR_V1_REQUEST_CAPABILITIES is answered with the desktop register events', async () => {
+    reset();
+    jsonByUrl.set(
+        '/avatar/entities/ai1/state',
+        stateBody([appearance('a1', 'lib-a1', '["neutral","joy"]', '["guarded"]')]),
+    );
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+    await settle();
+
+    partner.deliver({
+        event_id: 'req-1',
+        event_type: 'AVATAR_V1_REQUEST_CAPABILITIES',
+        status: 'NEW',
+        payload: { entity_id: 'ai1' },
+    });
+    await settle();
+
+    const expressions = partner.frames('AVATAR_V1_REGISTER_EXPRESSIONS');
+    assert.equal(expressions.length, 1, 'one register per session, on the asking socket');
+    assert.deepEqual(expressions[0].payload, {
+        plugin_id: 'soulbits.desktop.ui',
+        entries: [{ key: 'neutral' }, { key: 'joy' }],
+    });
+    const stances = partner.frames('AVATAR_V1_REGISTER_STANCES');
+    assert.equal(stances.length, 1);
+    assert.deepEqual(stances[0].payload, {
+        plugin_id: 'soulbits.desktop.ui',
+        entries: [{ key: 'guarded' }],
+    });
+});
+
+test('the register answer is silent when the bound appearance declares no set', async () => {
+    reset();
+    // expression_keys_json "null" = "every key the profile offers": the desktop
+    // cannot name those keys, so it must not claim a plugin vocabulary.
+    jsonByUrl.set('/avatar/entities/ai1/state', stateBody([appearance('a1', 'lib-a1', 'null')]));
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+    await settle();
+
+    partner.deliver({
+        event_id: 'req-2',
+        event_type: 'AVATAR_V1_REQUEST_CAPABILITIES',
+        status: 'NEW',
+        payload: { entity_id: 'ai1' },
+    });
+    await settle();
+
+    assert.equal(partner.frames('AVATAR_V1_REGISTER_EXPRESSIONS').length, 0);
+    assert.equal(partner.frames('AVATAR_V1_REGISTER_STANCES').length, 0);
+});
+
+test('malformed avatar payloads degrade to warnings, never errors or history', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    assert.doesNotThrow(() => {
+        partner.deliver({
+            event_id: 'bad-1',
+            event_type: 'AI_EXPRESSION_UPDATE',
+            status: 'SUCCESS',
+            payload: {},
+        });
+        partner.deliver({
+            event_id: 'bad-2',
+            event_type: 'AI_EXPRESSION_UPDATE',
+            status: 'SUCCESS',
+            payload: 'not an object',
+        });
+        partner.deliver({
+            event_id: 'bad-3',
+            event_type: 'APPEARANCE_UPDATE',
+            status: 'SUCCESS',
+            payload: { entity_id: 'ai1' },
+        });
+        partner.deliver({
+            event_id: 'bad-4',
+            event_type: 'AVATAR_V1_REQUEST_CAPABILITIES',
+            status: 'NEW',
+            payload: {},
+        });
+    });
+    await settle();
+
+    assert.equal(useAvatarStageStore.getState().currentExpressionFor('ai1'), null);
+    assert.equal(stage.loaded.length, 0, 'no manifest was loaded');
+    assert.deepEqual(useChatStore.getState().messages, []);
+    assert.equal(useChatStore.getState().connectionState, 'connected', 'a bad face never degrades the chat');
+});
+
+test('unknown engine event types pass through to the store switch', async () => {
+    reset();
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    const seen = [];
+    const original = useChatStore.getState().handleSocketEvent;
+    useChatStore.setState({
+        handleSocketEvent: (type, payload, meta) => {
+            seen.push([type, payload?.event_type ?? null]);
+            return original(type, payload, meta);
+        },
+    });
+
+    try {
+        partner.deliver({
+            event_id: 'future-1',
+            event_type: 'SOME_FUTURE_ENGINE_EVENT',
+            status: 'NEW',
+            payload: { anything: true },
+        });
+    } finally {
+        useChatStore.setState({ handleSocketEvent: original });
+    }
+
+    assert.deepEqual(
+        seen,
+        [['event', 'SOME_FUTURE_ENGINE_EVENT']],
+        'the socket filters nothing: every frame reaches the store switch',
+    );
+});
+

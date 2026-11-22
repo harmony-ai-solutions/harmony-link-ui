@@ -147,3 +147,82 @@ export function teardownAvatarStage(stage) {
         /* teardown is best-effort by contract */
     }
 }
+
+/**
+ * Hot-swap the appearance of a LIVE stage (phase 4-1 `APPEARANCE_UPDATE`).
+ *
+ * This is the reload path 3-2's controller was missing: the same instance keeps
+ * running (its reducer state, frames and listeners survive) and only the
+ * manifest changes, so an appearance swap is not a re-seed. Re-read the state
+ * endpoint first — the binding may have been re-pointed by the same engine
+ * action that emitted the event — then resolve that binding's manifest.
+ *
+ * Two refusals, both deliberate and neither fatal:
+ *
+ *   - the engine's snapshot still names the appearance the stage already
+ *     renders ⇒ `changed: false`, nothing is reloaded (a duplicate event must
+ *     not crossfade);
+ *   - the new manifest's variant differs from the live stage's variant ⇒
+ *     `requiresRemount: true` and no `loadAppearance` call (`createStage` pins
+ *     the variant; the stage core throws `manifest_variant_mismatch`). The host
+ *     recreates from the snapshot on its next mount, which is the contract's
+ *     "variant change ⇒ new instance" rule.
+ *
+ * @param {Object} options
+ * @param {string} options.entityId
+ * @param {import('@soulbitsai/avatar-stage').Stage} options.stage
+ *   - the live `createStage()` result (the registry stores it as a `StageHandle`;
+ *   the reload path is the one caller that needs the appearance surface).
+ * @param {(entityId: string) => Promise<unknown>} options.fetchState
+ * @param {(libraryItemId: string) => Promise<object>} options.fetchManifest
+ * @returns {Promise<{
+ *   snapshot: import('@soulbitsai/avatar-stage').AvatarStateSnapshot,
+ *   resolved: object|null,
+ *   manifest: import('@soulbitsai/avatar-stage').AppearanceManifest|null,
+ *   changed: boolean,
+ *   requiresRemount: boolean,
+ * }>}
+ */
+export async function reloadAvatarStageAppearance({ entityId, stage, fetchState, fetchManifest }) {
+    if (typeof entityId !== 'string' || entityId === '') {
+        throw new Error('avatar stage reload needs an entity id');
+    }
+    if (!stage || typeof stage.loadAppearance !== 'function') {
+        throw new Error('avatar stage reload needs a live stage handle');
+    }
+
+    const rawState = await fetchState(entityId);
+    const snapshot = normalizeAvatarStateSnapshot(rawState, entityId);
+    const appearance = pickStageAppearance(snapshot);
+    if (!appearance) {
+        // Nothing to render: the engine says this entity has no appearance.
+        // The caller drops the stage on its next mode/allowance re-evaluation.
+        return { snapshot, resolved: null, manifest: null, changed: false, requiresRemount: false };
+    }
+
+    const libraryItemId = typeof appearance.library_item_id === 'string'
+        ? appearance.library_item_id
+        : '';
+    if (libraryItemId === '') {
+        return { snapshot, resolved: null, manifest: null, changed: false, requiresRemount: false };
+    }
+
+    const resolved = await fetchManifest(libraryItemId);
+    const manifest = buildStageManifest({ resolved, appearance });
+
+    const live = typeof stage.getManifest === 'function' ? stage.getManifest() : null;
+    const sameBinding = !!live
+        && live.id === manifest.id
+        && live.library_item_id === manifest.library_item_id;
+    if (sameBinding) {
+        return { snapshot, resolved, manifest, changed: false, requiresRemount: false };
+    }
+
+    const liveVariant = typeof stage.variant === 'string' ? stage.variant : '';
+    if (liveVariant !== '' && manifest.variant !== liveVariant) {
+        return { snapshot, resolved, manifest, changed: false, requiresRemount: true };
+    }
+
+    await stage.loadAppearance(manifest);
+    return { snapshot, resolved, manifest, changed: true, requiresRemount: false };
+}

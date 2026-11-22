@@ -9,8 +9,10 @@
  *     `@soulbitsai/avatar-stage` (no second implementation to drift);
  *   - the snapshot of `GET /api/avatar/entities/:id/state` per entity, so the
  *     dock/panel/affordance can react without re-fetching;
- *   - the live `StageHandle` registry and the dispatch-queue seam Phase 4-1
- *     feeds from chatStore (the chatStore wiring itself is out of scope here).
+ *   - the live expression feed (last `AI_EXPRESSION_UPDATE` per entity) that the
+ *     read-only chip surfaces read;
+ *   - the live `StageHandle` registry and the dispatch-queue seam chatStore
+ *     feeds on every avatar event (phase 4-1).
  *
  * Mode is presentation, not data: it is never sent to the engine, never part of
  * `avatar/state`, never synced.
@@ -67,6 +69,15 @@ const useAvatarStageStore = create((set, get) => ({
      * @type {Record<string, import('@soulbitsai/avatar-stage').AvatarStateSnapshot>}
      */
     activeAppearanceByEntity: {},
+    /**
+     * The last `AI_EXPRESSION_UPDATE` payload per entity (phase 4-1). This is
+     * the read-only feed behind the simulator's expression chip and any other
+     * "what is on the entity's face right now" surface: the stage itself keeps
+     * its own reducer state, so the host never has to reach into a handle.
+     *
+     * @type {Record<string, import('@soulbitsai/avatar-stage').CharacterExpressionPayload>}
+     */
+    currentExpressionByEntity: {},
     /** Lifecycle of the currently hosted stage (`STAGE_STATUS`). */
     stageStatus: STAGE_STATUS.IDLE,
     /** @type {string|null} */
@@ -216,6 +227,77 @@ const useAvatarStageStore = create((set, get) => ({
      */
     appearanceCountFor: (entityId) => appearanceCountOf(get().activeAppearanceByEntity[entityId]),
 
+    /**
+     * Fetch and cache one entity's snapshot, reusing the cache and coalescing
+     * concurrent callers (phase 4-1 chat-open seed + register handshake).
+     *
+     * A warm cache answers synchronously-ish and costs no request; `force`
+     * refetches (the `APPEARANCE_UPDATE` path, where the engine just changed
+     * what the snapshot says). An in-flight request is joined rather than
+     * duplicated, so a burst of appearance events cannot stampede the engine.
+     * Failures propagate: the caller logs them and keeps the previous cache.
+     *
+     * @param {string} entityId
+     * @param {(entityId: string) => Promise<unknown>} fetcher
+     * @param {{force?: boolean}} [options]
+     * @returns {Promise<import('@soulbitsai/avatar-stage').AvatarStateSnapshot|null>}
+     */
+    ensureAvatarState: async (entityId, fetcher, { force = false } = {}) => {
+        if (typeof entityId !== 'string' || entityId === '') return null;
+        const cached = get().activeAppearanceByEntity[entityId];
+        if (!force && cached) return cached;
+        if (typeof fetcher !== 'function') return cached ?? null;
+
+        const inFlight = inFlightAvatarState.get(entityId);
+        if (inFlight) return inFlight;
+
+        const request = (async () => {
+            try {
+                const raw = await fetcher(entityId);
+                const snapshot = normalizeAvatarStateSnapshot(raw, entityId);
+                set({
+                    activeAppearanceByEntity: {
+                        ...get().activeAppearanceByEntity,
+                        [entityId]: snapshot,
+                    },
+                });
+                return snapshot;
+            } finally {
+                inFlightAvatarState.delete(entityId);
+            }
+        })();
+        inFlightAvatarState.set(entityId, request);
+        return request;
+    },
+
+    // ── live expression feed ─────────────────────────────────────────────
+    /**
+     * Record the entity's current expression from an `AI_EXPRESSION_UPDATE`.
+     * `null` clears it (teardown). Never throws: the engine event path must not
+     * break on a malformed payload.
+     *
+     * @param {string} entityId
+     * @param {unknown} expression
+     */
+    setEntityExpression: (entityId, expression) => {
+        if (typeof entityId !== 'string' || entityId === '') return;
+        const next = { ...get().currentExpressionByEntity };
+        if (expression && typeof expression === 'object' && !Array.isArray(expression)) {
+            next[entityId] = { ...expression };
+        } else {
+            delete next[entityId];
+        }
+        set({ currentExpressionByEntity: next });
+    },
+
+    /**
+     * The stored expression payload for an entity, or `null`.
+     *
+     * @param {string} entityId
+     * @returns {import('@soulbitsai/avatar-stage').CharacterExpressionPayload|null}
+     */
+    currentExpressionFor: (entityId) => get().currentExpressionByEntity[entityId] ?? null,
+
     // ── stage status ─────────────────────────────────────────────────────
     /**
      * @param {string} status - one of STAGE_STATUS.
@@ -319,6 +401,14 @@ const useAvatarStageStore = create((set, get) => ({
  * @type {Map<string, import('@soulbitsai/avatar-stage').StageEvent[]>}
  */
 const pendingEventsByEntity = new Map();
+
+/**
+ * In-flight `GET /api/avatar/entities/:id/state` requests, per entity. Runtime
+ * only: coalescing is a transport concern, never state a render depends on.
+ *
+ * @type {Map<string, Promise<import('@soulbitsai/avatar-stage').AvatarStateSnapshot>>}
+ */
+const inFlightAvatarState = new Map();
 
 export { STAGE_STATUS, STAGE_MODES, AVATAR_SURFACES, DEFAULT_STAGE_MODE };
 

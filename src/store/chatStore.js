@@ -54,6 +54,19 @@ import {
 } from '../services/chat/chatConnectionUtils.js';
 import { toast } from './toastStore.js';
 import { translate } from '../i18n/translate.js';
+import useAvatarStageStore from './avatarStageStore.js';
+import {
+    buildRegisterPayloads,
+    normalizeAppearanceUpdatePayload,
+    normalizeExpressionPayload,
+    toStageEvent,
+} from './avatarStageEvents.js';
+import {
+    getAvatarLibraryManifest,
+    getEntityAvatarState,
+} from '../services/management/avatarService.js';
+import { reloadAvatarStageAppearance } from '../components/avatar/avatarStageController.js';
+import { LogDebug, LogWarning } from '../utils/logger.js';
 
 /**
  * Desktop Chat store (Phase 2-1).
@@ -161,6 +174,117 @@ function sendOnParticipantSessions(sessions, write) {
         if (write(socket, entityId)) accepted = true;
     }
     return accepted;
+}
+
+// ── Avatar stage wiring (avatar feature phase 4-1) ───────────────────────
+//
+// The engine broadcasts `AI_EXPRESSION_UPDATE` / `APPEARANCE_UPDATE` to every
+// session of an entity (entity-scoped, `eventserver.BroadcastToEntity`) and asks
+// each presence to register its vocabulary at session start. Both land on the
+// SAME per-participant socket path as chat events, so they are handled here and
+// never touch chat history.
+//
+// The stage store owns the state; this module only feeds it:
+//
+//   expression  → store feed (chips) + `dispatchStageEvent` (live face)
+//   appearance  → state refetch → controller hot-swap (same stage instance)
+//   request     → `AVATAR_V1_REGISTER_EXPRESSIONS` / `..._STANCES` on that socket
+//
+// Every failure degrades to a log line: an avatar must never break a chat.
+
+/**
+ * Seed the stage store from the state endpoint (cache-first, one request even
+ * when several sessions open at once). Never throws.
+ *
+ * @param {string} entityId
+ * @param {{force?: boolean}} [options] - `force` for the appearance path, where
+ *   the engine has just changed what the snapshot says.
+ * @returns {Promise<import('@soulbitsai/avatar-stage').AvatarStateSnapshot|null>}
+ */
+function seedAvatarStageState(entityId, { force = false } = {}) {
+    return useAvatarStageStore.getState()
+        .ensureAvatarState(entityId, getEntityAvatarState, { force })
+        .catch((error) => {
+            LogDebug('[avatar-stage] state seed failed', error);
+            return null;
+        });
+}
+
+/**
+ * Answer `AVATAR_V1_REQUEST_CAPABILITIES` on the socket that received it.
+ *
+ * The presence id is the desktop's own (`soulbits.desktop.ui`) and the entries
+ * are the bound appearance's declared keys — nothing is invented when the
+ * appearance inherits the profile vocabulary (see `buildRegisterPayloads`).
+ * The engine answers with `EXPRESSION_SET`, which is forwarded to the stage.
+ *
+ * @param {string} entityId
+ * @param {{sendEvent?: (type: string, payload: unknown, status?: string) => boolean}} socket
+ * @returns {Promise<void>}
+ */
+async function answerAvatarCapabilityRequest(entityId, socket) {
+    if (!socket || typeof socket.sendEvent !== 'function') return;
+    const store = useAvatarStageStore.getState();
+    let snapshot = store.activeAppearanceByEntity[entityId] ?? null;
+    if (!snapshot) snapshot = await seedAvatarStageState(entityId);
+    if (!snapshot) return;
+
+    const register = buildRegisterPayloads(snapshot);
+    if (register.expressions) {
+        socket.sendEvent('AVATAR_V1_REGISTER_EXPRESSIONS', register.expressions);
+    }
+    if (register.stances) {
+        socket.sendEvent('AVATAR_V1_REGISTER_STANCES', register.stances);
+    }
+    if (!register.expressions) {
+        LogDebug('[avatar-stage] no declared expression set to register', {
+            entityId,
+            reason: register.reason,
+            expressionSet: register.expressionSet,
+        });
+    }
+}
+
+/**
+ * Apply one appearance hot-swap: forward the event to the live stage, re-read
+ * the engine's snapshot (the binding may have moved), then reload the manifest
+ * on the SAME stage instance. With no stage mounted, the refetch alone still
+ * keeps the dock's appearance count honest.
+ *
+ * @param {string} entityId
+ * @param {unknown} payload - the raw `APPEARANCE_UPDATE` payload.
+ * @returns {Promise<void>}
+ */
+async function applyAppearanceUpdate(entityId, payload) {
+    const stageEvent = toStageEvent('APPEARANCE_UPDATE', payload);
+    if (stageEvent) useAvatarStageStore.getState().dispatchStageEvent(entityId, stageEvent);
+
+    const handle = useAvatarStageStore.getState().getStageHandle(entityId);
+    if (!handle) {
+        await seedAvatarStageState(entityId, { force: true });
+        return;
+    }
+
+    try {
+        const result = await reloadAvatarStageAppearance({
+            entityId,
+            stage: handle,
+            fetchState: getEntityAvatarState,
+            fetchManifest: getAvatarLibraryManifest,
+        });
+        if (result?.snapshot) {
+            useAvatarStageStore.getState().setEntityAvatarState(entityId, result.snapshot);
+        }
+        if (result?.requiresRemount) {
+            LogWarning('[avatar-stage] appearance variant changed; the host remounts', {
+                entityId,
+                variant: result.manifest?.variant,
+            });
+        }
+    } catch (error) {
+        LogWarning('[avatar-stage] appearance reload failed', error);
+        await seedAvatarStageState(entityId, { force: true });
+    }
 }
 
 /**
@@ -1363,6 +1487,14 @@ export const useChatStore = create((set, get) => ({
         clearReconnectStatusTimer();
         set({ connectionState: 'connecting', connectionDropSince: null });
 
+        // Avatar stage seed (phase 4-1): the companion's snapshot, fetched once
+        // per chat open (cache-first) so the mode dock knows the appearance
+        // count before any stage exists and the register handshake can answer on
+        // the first `AVATAR_V1_REQUEST_CAPABILITIES` (it lands ~500 ms after the
+        // INIT response, so this is in flight well before it is needed).
+        // Not awaited: the handshake must not serialise behind a REST read.
+        if (conversation?.entityId) seedAvatarStageState(conversation.entityId);
+
         const failures = [];
         await Promise.all(participantIds.map(async (entityId) => {
             const socket = new ChatSocketService();
@@ -1681,6 +1813,94 @@ export const useChatStore = create((set, get) => ({
                 // silent case, which is the one that actually happens.
                 clearAllTranscriptionAttempts();
                 set({ messages: markPendingTranscriptionsFailed(get().messages) });
+                break;
+            }
+            // ── Avatar stage (phase 4-1) ─────────────────────────────────
+            case 'AI_EXPRESSION_UPDATE': {
+                /**
+                 * The engine's per-turn / per-idle face (`cognition.
+                 * CharacterExpression`, snake_case). Entity-scoped broadcast, so
+                 * `data.entity_id` is authoritative and `meta.entityId` is the
+                 * fallback for a payload that omits it.
+                 *
+                 * NO chat-history mutation: this event describes a face, not a
+                 * message. It feeds the store (read-only chips) and the live
+                 * stage handle through the bounded dispatch queue, which drops
+                 * events when no stage exists (chat-only stays zero-rendering).
+                 */
+                const entityId = data.entity_id || meta?.entityId;
+                const expression = normalizeExpressionPayload(data);
+                if (!entityId || !expression) {
+                    LogWarning('[avatar-stage] ignored malformed AI_EXPRESSION_UPDATE', {
+                        entityId: entityId || null,
+                        hasPayload: !!data && typeof data === 'object',
+                    });
+                    break;
+                }
+                useAvatarStageStore.getState().setEntityExpression(entityId, expression);
+                const expressionEvent = toStageEvent(eventType, data);
+                if (expressionEvent) {
+                    useAvatarStageStore.getState().dispatchStageEvent(entityId, expressionEvent);
+                }
+                break;
+            }
+            case 'APPEARANCE_UPDATE': {
+                /**
+                 * Appearance hot-swap (type defined by 1-4, emitted by phase 8).
+                 * The stage keeps its instance: the reducer records the preview
+                 * and the controller swaps the manifest after re-reading the
+                 * state endpoint. Fire-and-forget — a slower manifest fetch must
+                 * not hold the socket loop.
+                 */
+                const update = normalizeAppearanceUpdatePayload(data);
+                const entityId = update?.entity_id || data.entity_id || meta?.entityId;
+                if (!update) {
+                    LogWarning('[avatar-stage] ignored malformed APPEARANCE_UPDATE', {
+                        entityId: entityId || null,
+                    });
+                    break;
+                }
+                applyAppearanceUpdate(entityId, data).catch((error) => {
+                    LogWarning('[avatar-stage] appearance update failed', error);
+                });
+                break;
+            }
+            case 'EXPRESSION_SET': {
+                // The engine's answer to our register handshake: this presence's
+                // effective vocabulary. The reducer gates unknown keys on it.
+                const entityId = data.entity_id || meta?.entityId;
+                const vocabularyEvent = entityId ? toStageEvent(eventType, data) : null;
+                if (vocabularyEvent) {
+                    useAvatarStageStore.getState().dispatchStageEvent(entityId, vocabularyEvent);
+                }
+                break;
+            }
+            case 'AVATAR_V1_REQUEST_CAPABILITIES': {
+                // Session start: "advertise your expressions/stances". Answer on
+                // the session that was asked, for the entity it names.
+                const entityId = data.entity_id || meta?.entityId;
+                if (!entityId) {
+                    LogWarning('[avatar-stage] capability request without an entity id');
+                    break;
+                }
+                answerAvatarCapabilityRequest(entityId, meta?.socket).catch((error) => {
+                    LogWarning('[avatar-stage] capability answer failed', error);
+                });
+                break;
+            }
+            case 'AVATAR_V1_PRESENCE_REJECTED': {
+                // A newer session claimed our plugin id; the older presence is
+                // told to stand down. The reducer surfaces it as a warning.
+                const entityId = data.entity_id || meta?.entityId;
+                const rejected = entityId ? toStageEvent(eventType, data) : null;
+                if (rejected) {
+                    LogWarning('[avatar-stage] presence rejected', {
+                        entityId,
+                        pluginId: data.plugin_id ?? null,
+                        reason: data.reason ?? null,
+                    });
+                    useAvatarStageStore.getState().dispatchStageEvent(entityId, rejected);
+                }
                 break;
             }
             default:

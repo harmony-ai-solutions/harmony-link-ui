@@ -1,8 +1,7 @@
 import React from 'react';
 import CognitionConfigurationDisplay from '../config/CognitionConfigurationDisplay.jsx';
-import FormResponseDisplay from '../shared/FormResponseDisplay';
 
-function CognitionTab({ connectionStatus, moduleConfigs, moduleConfigsLoading, moduleConfigErrors, formResponses, onSendEvent, onClearFormResponse }) {
+function CognitionTab({ connectionStatus, moduleConfigs, moduleConfigsLoading, moduleConfigErrors }) {
     return (
         <div className="p-4 min-h-full">
             <div className="mb-4">
@@ -44,60 +43,19 @@ function CognitionTab({ connectionStatus, moduleConfigs, moduleConfigsLoading, m
                                 <p className="text-text-muted text-xs">Current cognition provider and expression settings</p>
                             </div>
                         </div>
-                        <CognitionConfigurationDisplay 
+                        <CognitionConfigurationDisplay
                             config={moduleConfigs.cognition}
                             loading={moduleConfigsLoading}
                             error={moduleConfigErrors.cognition}
                         />
                     </div>
 
-                    <div className="card">
-                        <div className="flex items-center gap-2 mb-3">
-                            <div className="w-5 h-5 bg-accent-primary/15 rounded flex items-center justify-center">
-                                <svg className="w-3 h-3 text-accent-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                                </svg>
-                            </div>
-                            <div>
-                                <h4 className="text-sm font-semibold text-text-primary">Event Simulation</h4>
-                                <p className="text-text-muted text-xs">Test cognition functionality with expression generation</p>
-                            </div>
-                        </div>
-                        <div className="card-compact">
-                            <div className="flex items-center gap-2 mb-3">
-                                <div className="w-5 h-5 bg-accent-primary/15 rounded flex items-center justify-center">
-                                    <svg className="w-3 h-3 text-accent-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                    </svg>
-                                </div>
-                                <h5 className="text-xs font-semibold text-text-primary">Generate Expression</h5>
-                            </div>
-                            <div className="space-y-2">
-                                <p className="text-xs text-text-muted">Generate facial expressions based on utterances</p>
-                                <button
-                                    onClick={() => onSendEvent({
-                                        event_type: 'COGNITION_GENERATE_EXPRESSION',
-                                        status: 'NEW',
-                                        payload: {
-                                            type: 'UTTERANCE_VERBAL',
-                                            content: 'Hello there! How are you doing today?'
-                                        }
-                                    }, 'cognition')}
-                                    className="module-action-btn w-full justify-center text-accent-primary border-accent-primary/30"
-                                    disabled={formResponses.cognition.loading}
-                                >
-                                    {formResponses.cognition.loading ? 'Generating...' : 'Generate Expression'}
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="mt-3">
-                            <FormResponseDisplay 
-                                formState={formResponses.cognition}
-                                onClear={() => onClearFormResponse('cognition')}
-                            />
-                        </div>
-                    </div>
+                    {/* The expression face is not a control: the engine selects it
+                        per turn (`AI_EXPRESSION_UPDATE`). The desktop chip in the
+                        simulator header shows what the session last received, and
+                        the dead "Generate Expression" button — its event,
+                        `COGNITION_GENERATE_EXPRESSION`, has had no engine handler
+                        since fdfc782 — is gone. */}
                 </div>
             )}
         </div>

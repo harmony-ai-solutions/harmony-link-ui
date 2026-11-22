@@ -20,6 +20,9 @@ import TTSTab from './simulator/tabs/TTSTab';
 import STTTab from './simulator/tabs/STTTab';
 import RAGTab from './simulator/tabs/RAGTab';
 import CognitionTab from './simulator/tabs/CognitionTab';
+import ExpressionChip from './simulator/ExpressionChip.jsx';
+import useAvatarStageStore from '../store/avatarStageStore.js';
+import { latestExpressionUpdate } from '../store/avatarStageEvents.js';
 import PageHeader from './ui/PageHeader.jsx';
 
 function SimulatorView() {
@@ -64,6 +67,17 @@ function SimulatorView() {
             if (activeTab === 'rag') loadRAGCollections();
         }
     }, [selectedEntity, connectionStatus, activeTab]);
+
+    // Avatar expression feed (phase 4-1). The simulator is engine-side and has no
+    // browser socket, so the engine's `AI_EXPRESSION_UPDATE` broadcasts surface
+    // here through this session's event history — the same store the desktop
+    // chat feeds, so the header chip stays single-sourced (read-only, no
+    // dispatching).
+    useEffect(() => {
+        if (!selectedEntity) return;
+        const latest = latestExpressionUpdate(eventHistory, selectedEntity);
+        if (latest) useAvatarStageStore.getState().setEntityExpression(selectedEntity, latest);
+    }, [eventHistory, selectedEntity]);
 
     const loadEntities = async () => {
         try {
@@ -418,6 +432,7 @@ function SimulatorView() {
                                 {ts('entityLabel')}: <span className="text-accent-primary font-medium">{selectedEntity}</span>
                             </div>
                         )}
+                        {selectedEntity && <ExpressionChip entityId={selectedEntity} />}
                     </>
                 )}
             />

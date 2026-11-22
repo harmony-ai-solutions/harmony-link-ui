@@ -18,6 +18,11 @@
     "loading": "Preparing avatar",
     "unavailable": "Avatar unavailable"
   },
+  "expression": {
+    "label": "Current expression",
+    "tooltip": "Current expression: {{key}} (set: {{set}})",
+    "noSet": "no vocabulary"
+  },
   "panel": {
     "label": "Avatar stage",
     "resize": "Resize avatar panel"

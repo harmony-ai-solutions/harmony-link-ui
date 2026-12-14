@@ -17,6 +17,7 @@ import {
     expressionChipView,
     keyListOf,
     latestExpressionUpdate,
+    AVATAR_STAGE_ENGINE_EVENTS,
     normalizeAppearanceUpdatePayload,
     normalizeExpressionPayload,
     toStageEvent,
@@ -260,4 +261,30 @@ test('latestExpressionUpdate seeds a store from the simulator history page', () 
     assert.equal(latestExpressionUpdate([], 'e1'), null);
     assert.equal(latestExpressionUpdate(null, 'e1'), null);
     assert.equal(latestExpressionUpdate([{ event: { event_type: 'AI_UTTERANCE', payload: {} } }], 'e1'), null);
+});
+
+test('AVATAR_STAGE_ENGINE_EVENTS covers the activity + mouth channels (phase 3-3)', () => {
+    assert.deepEqual(
+        Object.values(AVATAR_STAGE_ENGINE_EVENTS).sort(),
+        [
+            'AI_EXPRESSION_UPDATE',
+            'APPEARANCE_UPDATE',
+            'AVATAR_V1_PRESENCE_REJECTED',
+            'AVATAR_V1_REQUEST_CAPABILITIES',
+            'ENTITY_UTTERANCE',
+            'ENTITY_UTTERANCE_EDIT',
+            'EXPRESSION_SET',
+            'STT_SPEECH_STARTED',
+            'STT_SPEECH_STOPPED',
+            'STT_START_LISTEN',
+            'STT_STOP_LISTEN',
+            'TYPING_INDICATOR',
+            'host/playback',
+            'host/viseme',
+        ].sort(),
+    );
+    // Every non-outbound type must be a stage event the reducer consumes.
+    for (const type of Object.values(AVATAR_STAGE_ENGINE_EVENTS)) {
+        assert.ok(toStageEvent(type, {}) || type === 'AVATAR_V1_REQUEST_CAPABILITIES', type);
+    }
 });

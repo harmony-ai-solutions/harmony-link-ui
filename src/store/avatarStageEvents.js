@@ -1,15 +1,20 @@
 /**
- * Engine-event ↔ avatar stage wiring for the desktop chat (phase 4-1).
- *
- * The chat store forwards five engine event types into the stage; this module
- * owns the parsing rules so they are testable without a socket, a DOM or a
- * store:
+ * The chat store forwards these engine event types into the stage. Phase 4-1
+ * wired the five face/appearance events; phase 3-3 adds the activity and mouth
+ * channels the stage reducer already consumes (`ENTITY_UTTERANCE`,
+ * `ENTITY_UTTERANCE_EDIT`, the STT pair, `TYPING_INDICATOR`) plus the two
+ * stage-local types the engine's dev stage-input surface borrows
+ * (`host/viseme`, `host/playback`).
  *
  *   in  `AI_EXPRESSION_UPDATE`              → `StageEvent` + the store's chip feed
  *   in  `APPEARANCE_UPDATE`                 → `StageEvent` + a manifest hot-swap
  *   in  `EXPRESSION_SET`                    → `StageEvent` (vocabulary preload)
  *   in  `AVATAR_V1_REQUEST_CAPABILITIES`    → the register answer (outbound)
  *   in  `AVATAR_V1_PRESENCE_REJECTED`       → `StageEvent` (diagnostic)
+ *   in  `ENTITY_UTTERANCE[_EDIT]`           → `StageEvent` (speaking window)
+ *   in  `STT_SPEECH_*` / `STT_START/STOP_LISTEN` → `StageEvent` (listening)
+ *   in  `TYPING_INDICATOR`                  → `StageEvent` (thinking)
+ *   in  `host/viseme` / `host/playback`     → `StageEvent` (mouth + playback)
  *
  * Every payload tag below is copied verbatim from the Go source, snake_case:
  *
@@ -22,7 +27,7 @@
  * input always degrades to `null` (+ a caller-side warning), never a throw.
  */
 
-import { ENGINE_EVENT_TYPE, fromEngineEvent, parseKeyList } from '@soulbitsai/avatar-stage';
+import { ENGINE_EVENT_TYPE, STAGE_LOCAL_EVENT_TYPE, fromEngineEvent, parseKeyList } from '@soulbitsai/avatar-stage';
 import { pickStageAppearance } from './avatarStageUtils.js';
 
 /**
@@ -39,6 +44,15 @@ export const AVATAR_STAGE_ENGINE_EVENTS = Object.freeze({
     EXPRESSION_SET: ENGINE_EVENT_TYPE.EXPRESSION_SET,
     REQUEST_CAPABILITIES: ENGINE_EVENT_TYPE.AVATAR_V1_REQUEST_CAPABILITIES,
     PRESENCE_REJECTED: ENGINE_EVENT_TYPE.AVATAR_V1_PRESENCE_REJECTED,
+    UTTERANCE: ENGINE_EVENT_TYPE.ENTITY_UTTERANCE,
+    UTTERANCE_EDIT: ENGINE_EVENT_TYPE.ENTITY_UTTERANCE_EDIT,
+    STT_SPEECH_STARTED: ENGINE_EVENT_TYPE.STT_SPEECH_STARTED,
+    STT_SPEECH_STOPPED: ENGINE_EVENT_TYPE.STT_SPEECH_STOPPED,
+    STT_START_LISTEN: ENGINE_EVENT_TYPE.STT_START_LISTEN,
+    STT_STOP_LISTEN: ENGINE_EVENT_TYPE.STT_STOP_LISTEN,
+    TYPING: ENGINE_EVENT_TYPE.TYPING_INDICATOR,
+    HOST_VISEME: STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
+    HOST_PLAYBACK: STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
 });
 
 /**

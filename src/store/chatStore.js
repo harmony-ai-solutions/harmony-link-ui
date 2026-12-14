@@ -189,6 +189,8 @@ function sendOnParticipantSessions(sessions, write) {
 //   expression  → store feed (chips) + `dispatchStageEvent` (live face)
 //   appearance  → state refetch → controller hot-swap (same stage instance)
 //   request     → `AVATAR_V1_REGISTER_EXPRESSIONS` / `..._STANCES` on that socket
+//   utterance / STT / typing / viseme / playback → `dispatchStageEvent`
+//                 (phase 3-3: the speaking / listening / thinking channels)
 //
 // Every failure degrades to a log line: an avatar must never break a chat.
 
@@ -208,6 +210,35 @@ function seedAvatarStageState(entityId, { force = false } = {}) {
             LogDebug('[avatar-stage] state seed failed', error);
             return null;
         });
+}
+
+/**
+ * Forward one engine event to an entity's live stage (if it has one).
+ *
+ * Phase 3-3 (desktop bring-up): the stage's activity/viseme channels are driven
+ * by engine events the desktop previously only used for chat UI:
+ *
+ *   ENTITY_UTTERANCE / ENTITY_UTTERANCE_EDIT → opens the speaking window
+ *                                              (`audio_duration` bounds it)
+ *   STT_SPEECH_STARTED/STOPPED, STT_START/STOP_LISTEN → listening
+ *   TYPING_INDICATOR                         → thinking
+ *   host/viseme, host/playback               → mouth + playback lifecycle
+ *
+ * `toStageEvent` rejects types the stage does not consume (returns null) and
+ * `dispatchStageEvent` drops them when the entity has no live handle, so
+ * chat-only stays zero-rendering and an unknown event never costs more than a
+ * map lookup.
+ *
+ * @param {string|null|undefined} entityId
+ * @param {string} eventType
+ * @param {unknown} payload
+ * @returns {boolean} true when a live stage received it.
+ */
+function dispatchToStage(entityId, eventType, payload) {
+    if (typeof entityId !== 'string' || entityId === '') return false;
+    const event = toStageEvent(eventType, payload ?? {});
+    if (!event) return false;
+    return useAvatarStageStore.getState().dispatchStageEvent(entityId, event);
 }
 
 /**
@@ -1732,6 +1763,13 @@ export const useChatStore = create((set, get) => ({
                 if (data.entity_id) {
                     set({ typingByEntity: setEntityFlag(get().typingByEntity, data.entity_id, false) });
                 }
+                // Phase 3-3: the utterance opens the stage's speaking window
+                // (`audio_duration` gives it a self-closing bound). Only the two
+                // engine utterance types carry that meaning; AI_UTTERANCE /
+                // AI_SPEECH share this branch for history merging only.
+                if (eventType === 'ENTITY_UTTERANCE' || eventType === 'ENTITY_UTTERANCE_EDIT') {
+                    dispatchToStage(data.entity_id || meta?.entityId, eventType, data);
+                }
                 /**
                  * Participant broadcast (phone ChatroomPolicy.routeIncoming):
                  * a cognition-bearing partner authored ITS POV copy; mirror the
@@ -1772,13 +1810,43 @@ export const useChatStore = create((set, get) => ({
                 if (edited) {
                     set({ messages: replaceMessage(get().messages, edited) });
                 }
+                dispatchToStage(data.entity_id || meta?.entityId, eventType, data);
                 break;
             }
             case 'TYPING_INDICATOR': {
                 const id = data.entity_id || get().activeConversation?.entityId;
                 if (id) {
                     set({ typingByEntity: setEntityFlag(get().typingByEntity, id, !!data.is_typing) });
+                    // Phase 3-3: thinking accent on the live stage.
+                    dispatchToStage(id, eventType, data);
                 }
+                break;
+            }
+            // ── Stage activity channels (phase 3-3) ──────────────────────
+            // The engine emits these for real turns; the dev endpoint
+            // (`POST /api/development/avatar/stage-input`) emits the same shapes,
+            // which is how the desktop pilot drives them without a provider.
+            case 'STT_SPEECH_STARTED':
+            case 'STT_SPEECH_STOPPED':
+            case 'STT_START_LISTEN':
+            case 'STT_STOP_LISTEN': {
+                dispatchToStage(
+                    meta?.entityId || get().activeConversation?.entityId,
+                    eventType,
+                    data,
+                );
+                break;
+            }
+            case 'host/viseme':
+            case 'host/playback': {
+                // Stage-local event types carried over the socket by the engine's
+                // dev surface. `host/playback {active:false}` has no entity id, so
+                // the session's own entity is the fallback.
+                dispatchToStage(
+                    data.entity_id || meta?.entityId || get().activeConversation?.entityId,
+                    eventType,
+                    data,
+                );
                 break;
             }
             case 'RECORDING_INDICATOR': {

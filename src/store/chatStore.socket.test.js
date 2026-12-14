@@ -809,3 +809,121 @@ test('unknown engine event types pass through to the store switch', async () => 
     );
 });
 
+
+// ── Stage activity channels (phase 3-3) ──────────────────────────────────
+//
+// The engine emits these for real turns; the dev stage-input endpoint emits the
+// same shapes. Before 3-3 the desktop only forwarded the five face/appearance
+// events, so an utterance/STT/typing frame never reached a rig and the
+// speaking / listening / thinking channels could not be driven at all.
+
+test('ENTITY_UTTERANCE opens the stage speaking window (chat history unchanged by the face)', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    partner.deliver({
+        event_id: 'utt-1',
+        event_type: 'ENTITY_UTTERANCE',
+        status: 'NEW',
+        payload: {
+            message_id: 'm-utt-1',
+            entity_id: 'ai1',
+            type: 'UTTERANCE_VERBAL',
+            content: 'hello',
+            audio_duration: 2.5,
+        },
+    });
+    await settle();
+
+    const forwarded = stage.dispatched.find((event) => event.type === 'ENTITY_UTTERANCE');
+    assert.ok(forwarded, 'the stage received the utterance');
+    assert.equal(forwarded.payload.audio_duration, 2.5, 'the self-closing window bound survives');
+});
+
+test('STT speech events are forwarded as the listening channel', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    partner.deliver({ event_id: 'stt-1', event_type: 'STT_SPEECH_STARTED', status: 'SUCCESS', payload: {} });
+    partner.deliver({ event_id: 'stt-2', event_type: 'STT_SPEECH_STOPPED', status: 'SUCCESS', payload: {} });
+    await settle();
+
+    assert.deepEqual(
+        stage.dispatched.map((event) => event.type),
+        ['STT_SPEECH_STARTED', 'STT_SPEECH_STOPPED'],
+    );
+});
+
+test('TYPING_INDICATOR drives the thinking channel and the chat flag', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    partner.deliver({
+        event_id: 'think-1',
+        event_type: 'TYPING_INDICATOR',
+        status: 'NEW',
+        payload: { entity_id: 'ai1', is_typing: true },
+    });
+    await settle();
+
+    assert.equal(useChatStore.getState().typingByEntity.ai1, true);
+    const forwarded = stage.dispatched.find((event) => event.type === 'TYPING_INDICATOR');
+    assert.ok(forwarded);
+    assert.equal(forwarded.payload.is_typing, true);
+});
+
+test('host/viseme and host/playback carry the mouth channel (fallback entity for playback)', async () => {
+    reset();
+    const stage = fakeStageHandle();
+    useAvatarStageStore.getState().registerStageHandle('ai1', stage);
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    partner.deliver({
+        event_id: 'vis-1',
+        event_type: 'host/viseme',
+        status: 'SUCCESS',
+        payload: { entity_id: 'ai1', viseme: 'aa', amplitude: 0.8 },
+    });
+    // host/playback{active:false} has no entity id: the session entity is used.
+    partner.deliver({
+        event_id: 'play-1',
+        event_type: 'host/playback',
+        status: 'SUCCESS',
+        payload: { active: false },
+    });
+    await settle();
+
+    assert.deepEqual(
+        stage.dispatched.map((event) => event.type),
+        ['host/viseme', 'host/playback'],
+    );
+    assert.equal(stage.dispatched[0].payload.viseme, 'aa');
+});
+
+test('activity events reach no stage in chat-only (the dispatch is a no-op, never a throw)', async () => {
+    reset();
+    const instances = await connect();
+    const partner = socketFor(instances, 'ai1');
+
+    assert.doesNotThrow(() => {
+        partner.deliver({ event_id: 'stt-3', event_type: 'STT_SPEECH_STARTED', status: 'SUCCESS', payload: {} });
+        partner.deliver({
+            event_id: 'think-2',
+            event_type: 'TYPING_INDICATOR',
+            status: 'NEW',
+            payload: { entity_id: 'ai1', is_typing: true },
+        });
+    });
+    await settle();
+    assert.equal(useChatStore.getState().typingByEntity.ai1, true, 'chat still sees the flag');
+});

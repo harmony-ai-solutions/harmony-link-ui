@@ -18,6 +18,8 @@ import { LogDebug, LogError, LogWarning } from '../../utils/logger.js';
 import { isWatermarkedManifest } from '../../utils/avatarRiveWatermark.js';
 import { mountAvatarStage, teardownAvatarStage } from './avatarStageController.js';
 import { registerLipSyncStage } from '../../services/avatar/lipSync.js';
+import { hostDevicePixelRatio } from './rive/devicePixelRatio.js';
+import { syncCanvasBackingStore } from './rive/canvasBackingStore.js';
 
 /**
  * The desktop stage host (avatar feature phase 3-2).
@@ -123,6 +125,8 @@ const AvatarStageHost = ({
         let stage = null;
         /** @type {(() => void)|null} */
         let unbindLipSync = null;
+        /** @type {ResizeObserver|null} */
+        let canvasObserver = null;
 
         setStatus(STAGE_STATUS.HYDRATING);
         setManifestPoster(null);
@@ -163,6 +167,25 @@ const AvatarStageHost = ({
                 }
                 stage = result.stage;
                 registerStageHandle(entityId, stage);
+                // The adapter sizes its canvas once, at mount. Keep the backing
+                // store matched to the container so a mode change (side-by-side
+                // → fullscreen) re-aligns the artboard instead of upscaling the
+                // mount-time buffer (3-3 finding), and so HiDPI stays crisp.
+                const canvas = container.querySelector('canvas');
+                if (canvas) {
+                    const dpr = hostDevicePixelRatio();
+                    const sync = () => syncCanvasBackingStore(canvas, container, dpr);
+                    sync();
+                    if (typeof ResizeObserver === 'function') {
+                        canvasObserver = new ResizeObserver(sync);
+                        canvasObserver.observe(container);
+                    } else if (typeof window !== 'undefined') {
+                        window.addEventListener('resize', sync);
+                        canvasObserver = /** @type {ResizeObserver} */ ({
+                            disconnect: () => window.removeEventListener('resize', sync),
+                        });
+                    }
+                }
                 // Only now: the handle is live, so viseme frames reach the
                 // reducer instead of filling the bounded hydration queue.
                 unbindLipSync = registerLipSyncStage(entityId);
@@ -182,6 +205,10 @@ const AvatarStageHost = ({
 
         return () => {
             cancelled = true;
+            if (canvasObserver) {
+                canvasObserver.disconnect();
+                canvasObserver = null;
+            }
             if (unbindLipSync) unbindLipSync();
             if (stage) {
                 unregisterStageHandle(entityId, stage);
@@ -217,6 +244,33 @@ const AvatarStageHost = ({
         container.addEventListener('webglcontextlost', handleLost, true);
         return () => container.removeEventListener('webglcontextlost', handleLost, true);
     }, [allowed]);
+
+    /**
+     * Backing-store re-sync on a layout change (phase 3-3).
+     *
+     * The adapter sizes its canvas only at `mount()`. The mount effect above does
+     * not re-run on a stage-mode change (the instance must survive it), so a
+     * side-by-side → fullscreen switch leaves a 419×422 bitmap under a 1384×905
+     * CSS box unless the host re-sizes it — a stretched, cropped rig. This effect
+     * runs after layout on every mode change and re-syncs over two frames (the
+     * fixed-position surface can settle a frame late); the ResizeObserver in the
+     * mount effect covers any other resize.
+     */
+    useEffect(() => {
+        if (!allowed) return undefined;
+        const container = containerRef.current;
+        if (!container) return undefined;
+        let frame = 0;
+        const sync = () => {
+            const canvas = container.querySelector('canvas');
+            if (canvas) syncCanvasBackingStore(canvas, container, hostDevicePixelRatio());
+        };
+        frame = requestAnimationFrame(() => {
+            sync();
+            frame = requestAnimationFrame(sync);
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [allowed, mode]);
 
     // Zero-rendering baseline: no wrapper, no canvas, no placeholder.
     if (!allowed) return null;

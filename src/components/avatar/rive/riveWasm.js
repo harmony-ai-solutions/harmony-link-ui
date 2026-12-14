@@ -24,6 +24,7 @@
  */
 
 import riveWasmUrl from '@rive-app/canvas-advanced/rive.wasm?url';
+import { hostDevicePixelRatio } from './devicePixelRatio.js';
 
 /** The hashed, build-emitted URL of `rive.wasm`. */
 export const RIVE_WASM_URL = riveWasmUrl;
@@ -34,12 +35,18 @@ export const RIVE_WASM_URL = riveWasmUrl;
  * `locateFile` ignores the runtime's requested name on purpose: only one wasm
  * exists in this bundle, and the package's SIMD build is the one we ship.
  *
- * @returns {{locateFile: (file: string) => string}}
+ * `devicePixelRatio` is the host's own ratio (phase 3-2 §5 / 3-3): the adapter
+ * sizes its canvas backing store from it, so passing it is what makes lineart
+ * crisp on a HiDPI display. `syncCanvasBackingStore` (AvatarStageHost) keeps the
+ * buffer in step afterwards, including the side-by-side → fullscreen resize.
+ *
+ * @returns {{locateFile: (file: string) => string, devicePixelRatio: number}}
  */
 export function riveAdapterOptions() {
     return {
         // eslint-disable-next-line no-unused-vars -- signature is the runtime's
         locateFile: (file) => RIVE_WASM_URL,
+        devicePixelRatio: hostDevicePixelRatio(),
     };
 }
 

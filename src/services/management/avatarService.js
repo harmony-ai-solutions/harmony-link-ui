@@ -63,15 +63,41 @@ export async function getAvatarLibraryManifest(libraryItemId) {
 }
 
 /**
+ * Absolute engine URL for a management-API path.
+ *
+ * The engine's resolved manifest reports asset URLs as **root-relative**
+ * (`/api/avatar/assets/<id>`, `/api/avatar/assets/<id>/poster`). The desktop UI
+ * is served from its own origin (Wails' `wails://wails`, or the Vite dev
+ * server), so a bare `fetch('/api/...')` — and an `<img src="/api/...">` —
+ * resolves against the UI origin, not the engine: the request returns the app
+ * shell and the rive runtime fails with `Bad header` (the stage then keeps the
+ * poster). Everything that reaches the engine must be made absolute here.
+ *
+ * @param {unknown} url
+ * @returns {string} the input when it is already absolute / a data URL, else
+ *   the engine origin + path (`''` stays `''`).
+ */
+export function absoluteEngineUrl(url) {
+    if (typeof url !== 'string' || url === '') return '';
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+    const base = getManagementApiUrl().replace(/\/+$/, '');
+    return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+/**
  * Inject an auth header on a raw request the stage core makes itself. The core
  * calls `fetchImpl(url)` with a bare URL (injected on purpose so it stays
  * host-free); the engine requires `X-Admin-API-Key`, so the host supplies this.
+ *
+ * The URL is resolved against the engine origin first — see
+ * {@link absoluteEngineUrl} for why a root-relative manifest asset URL cannot
+ * be fetched as-is from the Wails/Vite origin.
  *
  * @param {string} url
  * @returns {Promise<{ok: boolean, status: number, json: () => Promise<unknown>}>}
  */
 export async function stageFetchWithAuth(url) {
-    const resp = await fetch(url, { headers: getAuthHeaders() });
+    const resp = await fetch(absoluteEngineUrl(url), { headers: getAuthHeaders() });
     return {
         ok: resp.ok,
         status: resp.status,
@@ -86,11 +112,14 @@ export async function stageFetchWithAuth(url) {
  * admin-key middleware). Media elements cannot send that header, an injected
  * fetch can.
  *
+ * `url` is the resolved manifest's asset URL (root-relative), so it is made
+ * absolute against the engine origin before the request.
+ *
  * @param {string} url
  * @returns {Promise<{ok: boolean, status: number, arrayBuffer: () => Promise<ArrayBuffer>}>}
  */
 export async function stageFetchBytesWithAuth(url) {
-    const resp = await fetch(url, { headers: getAuthHeaders() });
+    const resp = await fetch(absoluteEngineUrl(url), { headers: getAuthHeaders() });
     return {
         ok: resp.ok,
         status: resp.status,

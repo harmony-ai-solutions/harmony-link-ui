@@ -8,6 +8,7 @@ import {
 } from '../../store/avatarStageUtils.js';
 import useAvatarStageStore from '../../store/avatarStageStore.js';
 import {
+    absoluteEngineUrl,
     getAvatarLibraryManifest,
     getEntityAvatarState,
     stageFetchBytesWithAuth,
@@ -149,7 +150,7 @@ const AvatarStageHost = ({
             onState: (state) => LogDebug('[avatar-stage] state', state?.expression?.key ?? null),
             onManifest: (resolved) => {
                 if (cancelled) return;
-                setManifestPoster(posterUrlFromManifest(resolved));
+                setManifestPoster(absoluteEngineUrl(posterUrlFromManifest(resolved)) || null);
                 setWatermarked(isWatermarkedManifest(resolved));
             },
         })
@@ -166,7 +167,7 @@ const AvatarStageHost = ({
                 // reducer instead of filling the bounded hydration queue.
                 unbindLipSync = registerLipSyncStage(entityId);
                 setEntityAvatarState(entityId, result.snapshot);
-                setManifestPoster(posterUrlFromManifest(result.resolved));
+                setManifestPoster(absoluteEngineUrl(posterUrlFromManifest(result.resolved)) || null);
                 setWatermarked(isWatermarkedManifest(result.resolved));
                 onHandle?.(stage);
                 setStatus(STAGE_STATUS.READY);
